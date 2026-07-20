@@ -1,11 +1,14 @@
 import os
 import time
+import asyncio 
 import requests
 import mercadopago
-from fastapi import FastAPI, Request
+import secrets # Gerador criptográfico seguro (substitui o random)
+import string
+from fastapi import FastAPI, Request, Header
 from supabase import create_client, Client
 from dotenv import load_dotenv
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 load_dotenv()
 app = FastAPI()
@@ -15,12 +18,25 @@ SUPABASE_KEY = os.environ.get("SUPABASE_KEY")
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 # =====================================================================
+# FUNÇÕES AUXILIARES
+# =====================================================================
+def gerar_token_seguro(tamanho=8):
+    caracteres = string.ascii_uppercase + string.digits
+    # 🟢 CORREÇÃO 3: Usando 'secrets' no lugar de 'random' para segurança total
+    return ''.join(secrets.choice(caracteres) for _ in range(tamanho))
+
+# =====================================================================
 # MODELOS DE DADOS E CACHE (MEMÓRIA RAM)
 # =====================================================================
 class MoedaPayload(BaseModel):
     valor: float
 
-# O Dicionário que vai salvar o seu banco de dados da falência (Reduz 95% das consultas)
+class PedidoVoucherPayload(BaseModel):
+    tipo_servico: str = Field(..., example="banho", description="Use 'banho' ou 'calibrador'")
+
+class LeituraGM65Payload(BaseModel):
+    codigo: str
+
 cache_maquinas = {}
 
 # =====================================================================
@@ -42,7 +58,6 @@ async def receber_webhook(id_conta_principal: str, request: Request):
     print(f"📦 2. ID do PIX extraído: {id_pagamento}")
 
     if id_pagamento:
-        # 🔥 MULTI-CLIENTES: Busca o token exato do cliente que está na URL
         resposta_cliente = supabase.table("postos").select("access_token").eq("id_cliente", id_conta_principal).limit(1).execute()
 
         if not resposta_cliente.data:
@@ -81,7 +96,7 @@ async def receber_webhook(id_conta_principal: str, request: Request):
                 }).execute()
                 print(f"✅ 6. PIX salvo no banco de dados!")
 
-                # 2. 🔥 INJETA NO CACHE 🔥 (A ESP32 vai ler da RAM instantaneamente)
+                # 2. 🔥 INJETA NO CACHE 🔥
                 if id_maquina_real not in cache_maquinas:
                     cache_maquinas[id_maquina_real] = {"pagamento_pendente": None, "config": {}, "ultima_atualizacao": 0}
                 
@@ -117,8 +132,8 @@ async def receber_webhook(id_conta_principal: str, request: Request):
                         ]
                     }
                     
-                    # Fôlego de 1.5s para evitar que o Mercado Pago bloqueie o rearme
-                    time.sleep(1.5)
+                    
+                    await asyncio.sleep(1.5) 
                     
                     resposta_rearme = requests.put(url_rearme, json=pedido_rearme, headers={"Authorization": f"Bearer {token_do_cliente}"})
                     if resposta_rearme.status_code not in [200, 201]:
@@ -140,20 +155,17 @@ def verificar_pagamento(id_maquina: str):
     try:
         tempo_atual = time.time()
         
-        # Garante que a máquina existe na memória
         if id_maquina not in cache_maquinas:
             cache_maquinas[id_maquina] = {"pagamento_pendente": None, "config": {}, "ultima_atualizacao": 0}
             
         maquina = cache_maquinas[id_maquina]
 
-        # Sincroniza o Cache com o Banco apenas a cada 60 SEGUNDOS
         if tempo_atual - maquina["ultima_atualizacao"] > 60:
             resposta_posto = supabase.table("postos").select("preco_pix, tempo_segundos, url_ota").eq("id_posto", id_maquina).execute()
             
             if resposta_posto.data:
                 maquina["config"] = resposta_posto.data[0]
                 
-                # SALVA-VIDAS: Se a RAM estiver vazia (Servidor reiniciou), busca PIX não processados no banco
                 if maquina["pagamento_pendente"] is None:
                     resp_pix_perdido = supabase.table("pagamentos").select("*").eq("processado", False).eq("id_maquina", id_maquina).limit(1).execute()
                     if resp_pix_perdido.data and len(resp_pix_perdido.data) > 0:
@@ -166,7 +178,6 @@ def verificar_pagamento(id_maquina: str):
             else:
                 return {"status": "erro", "mensagem": "Máquina não configurada no banco"}
 
-        # Consulta 100% via Memória RAM (Muito Rápido)
         config = maquina["config"]
         pagamento = maquina["pagamento_pendente"]
         
@@ -183,13 +194,11 @@ def verificar_pagamento(id_maquina: str):
         if link_atualizacao and len(link_atualizacao) > 10:
             resposta_esp["url_ota"] = link_atualizacao
 
-        # Checa se tem PIX engatilhado na memória
         if pagamento:
             valor_pago = pagamento["valor"]
             id_pix = pagamento["id_pix"]
 
             if valor_pago >= preco_esperado:
-                # Marca como processado no banco e esvazia a memória RAM na hora
                 supabase.table("pagamentos").update({"processado": True}).eq("id_pix", id_pix).execute()
                 maquina["pagamento_pendente"] = None 
                 
@@ -198,7 +207,6 @@ def verificar_pagamento(id_maquina: str):
                 resposta_esp["tempo_liberado"] = tempo_liberado
                 return resposta_esp
             else:
-                # Tentativa de Golpe
                 supabase.table("pagamentos").update({"processado": True}).eq("id_pix", id_pix).execute()
                 maquina["pagamento_pendente"] = None 
                 
@@ -232,3 +240,99 @@ async def registrar_moeda(id_maquina: str, payload: MoedaPayload):
     except Exception as e:
         print(f"❌ Erro ao salvar moeda: {e}")
         return {"status": "erro", "mensagem": str(e)}
+
+
+# =====================================================================
+# ROTA 4: PONTUAX SOLICITA GERAÇÃO DE VOUCHER
+# =====================================================================
+@app.post(
+    "/api/pontuax/gerar_voucher",
+    tags=["Integração PontuaX"],
+    summary="Gera voucher de serviço",
+    description="Requer Authorization: Bearer {token_do_posto} no Header."
+)
+async def gerar_voucher_pontuax(
+    payload: PedidoVoucherPayload, 
+    authorization: str = Header(None)
+):
+    # 🟢 CORREÇÃO 2: Blindagem contra Header mal formatado
+    if not authorization or not authorization.startswith("Bearer "):
+        return {"status": "erro", "mensagem": "Token ausente ou mal formatado"}
+
+    partes_token = authorization.split(" ")
+    if len(partes_token) < 2:
+        return {"status": "erro", "mensagem": "Formato de token inválido"}
+        
+    token_recebido = partes_token[1]
+
+    try:
+        resposta_grupo = supabase.table("postos").select("id_cliente").eq("token_pontuax", token_recebido).limit(1).execute()
+
+        if not resposta_grupo.data:
+            return {"status": "erro", "mensagem": "Acesso negado. Token inválido."}
+
+        cliente_dono = resposta_grupo.data[0]["id_cliente"] 
+        
+        codigo_gerado = gerar_token_seguro()
+        
+        supabase.table("vouchers").insert({
+            "codigo_barras": codigo_gerado,
+            "id_cliente": cliente_dono,
+            "tipo_servico": payload.tipo_servico.lower(),
+            "status": "pendente"
+        }).execute()
+        
+        print(f"✅ Voucher {codigo_gerado} gerado! Serviço: {payload.tipo_servico} | Cliente: {cliente_dono}")
+        
+        return {
+            "status": "sucesso", 
+            "codigo_barras": codigo_gerado
+        }
+        
+    except Exception as e:
+        print(f"❌ Erro ao gerar voucher: {e}")
+        return {"status": "erro", "mensagem": "Falha interna"}
+
+
+# =====================================================================
+# ROTA 5: ESP32 VALIDA A LEITURA DO GM65 (QR CODE / BARCODE)
+# =====================================================================
+@app.post("/validar_qr/{id_maquina}")
+async def validar_qr_maquina(id_maquina: str, payload: LeituraGM65Payload):
+    codigo_recebido = payload.codigo
+    
+    try:
+        resposta_maquina = supabase.table("postos").select("id_cliente, tipo_servico, tempo_segundos").eq("id_posto", id_maquina).execute()
+        
+        if not resposta_maquina.data:
+            print(f"❌ Máquina {id_maquina} não encontrada no BD.")
+            return {"status": "erro", "mensagem": "Máquina não configurada."}
+            
+        dados_maquina = resposta_maquina.data[0]
+        cliente_da_maquina = dados_maquina["id_cliente"]
+        servico_da_maquina = dados_maquina["tipo_servico"]
+        tempo_fixo_maquina = dados_maquina["tempo_segundos"]
+        
+        resposta_voucher = supabase.table("vouchers").select("*")\
+            .eq("codigo_barras", codigo_recebido)\
+            .eq("id_cliente", cliente_da_maquina)\
+            .eq("tipo_servico", servico_da_maquina)\
+            .eq("status", "pendente")\
+            .execute()
+            
+        if resposta_voucher.data and len(resposta_voucher.data) > 0:
+            voucher_valido = resposta_voucher.data[0]
+            
+            supabase.table("vouchers").update({"status": "usado"}).eq("id", voucher_valido["id"]).execute()
+                
+            print(f"🚀 VOUCHER APROVADO! Máquina: {id_maquina} | Tempo: {tempo_fixo_maquina}s.")
+            
+            return {"status": "aprovado", "tempo_liberado": tempo_fixo_maquina}
+            
+        else:
+            print(f"⚠️ VOUCHER NEGADO! Lida na {id_maquina}. Código: {codigo_recebido}")
+            return {"status": "negado"}
+            
+    except Exception as e:
+        print(f"❌ Erro crítico: {e}")
+        return {"status": "erro"}
