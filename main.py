@@ -1,338 +1,307 @@
+import hashlib
+import logging
 import os
-import time
-import asyncio 
-import requests
-import mercadopago
-import secrets # Gerador criptográfico seguro (substitui o random)
+import re
+import secrets
 import string
-from fastapi import FastAPI, Request, Header
-from supabase import create_client, Client
+from contextlib import asynccontextmanager
+from decimal import Decimal
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
+
+import httpx
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field
+from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, ValidationError
 
 load_dotenv()
-app = FastAPI()
+logger = logging.getLogger("uvicorn.error")
 
-SUPABASE_URL = os.environ.get("SUPABASE_URL")
-SUPABASE_KEY = os.environ.get("SUPABASE_KEY")
-supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+Valor = Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=2)]
 
-# =====================================================================
-# FUNÇÕES AUXILIARES
-# =====================================================================
-def gerar_token_seguro(tamanho=8):
-    caracteres = string.ascii_uppercase + string.digits
-    # 🟢 CORREÇÃO 3: Usando 'secrets' no lugar de 'random' para segurança total
-    return ''.join(secrets.choice(caracteres) for _ in range(tamanho))
 
-# =====================================================================
-# MODELOS DE DADOS E CACHE (MEMÓRIA RAM)
-# =====================================================================
 class MoedaPayload(BaseModel):
-    valor: float
+    evento: UUID
+    valor: Valor
+
 
 class PedidoVoucherPayload(BaseModel):
-    tipo_servico: str = Field(..., example="banho", description="Use 'banho' ou 'calibrador'")
+    tipo_servico: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
+
 
 class LeituraGM65Payload(BaseModel):
-    codigo: str
+    codigo: Annotated[str, Field(min_length=1, max_length=128)]
+    tentativa: UUID
 
-cache_maquinas = {}
 
-# =====================================================================
-# ROTA 1: WEBHOOK MULTI-CLIENTES + CACHE
-# =====================================================================
-@app.post("/webhook/{id_conta_principal}")
-async def receber_webhook(id_conta_principal: str, request: Request):
+class ReservaPayload(BaseModel):
+    execucao: UUID
 
-    print(f"🚪 1. Webhook acionado! Cliente: {id_conta_principal}")
 
-    id_pagamento = request.query_params.get("id")
-    if not id_pagamento:
-        try:
-            dados = await request.json()
-            id_pagamento = dados.get("data", {}).get("id") or dados.get("id")
-        except:
-            pass
+class ConfirmacaoPayload(ReservaPayload):
+    estado: Literal["concluido", "incerto"]
 
-    print(f"📦 2. ID do PIX extraído: {id_pagamento}")
 
-    if id_pagamento:
-        resposta_cliente = supabase.table("postos").select("access_token").eq("id_cliente", id_conta_principal).limit(1).execute()
+class PagamentoMP(BaseModel):
+    id: Annotated[int, Field(gt=0, le=9223372036854775807)]
+    status: str
+    payment_method_id: str
+    currency_id: str
+    transaction_amount: Valor
+    external_reference: Annotated[str, Field(max_length=256)] | None = None
 
-        if not resposta_cliente.data:
-            print(f"❌ 3. ERRO: Cliente '{id_conta_principal}' não encontrado no banco ou sem token!")
-            return {"status": "erro", "mensagem": "Token não encontrado"}
 
-        token_do_cliente = resposta_cliente.data[0]["access_token"]
-        print(f"🔑 3. Token do cliente {id_conta_principal} encontrado!")
+class Banco:
+    def __init__(self, client: httpx.AsyncClient):
+        self.client = client
 
-        sdk_cliente = mercadopago.SDK(token_do_cliente)
-        resposta = sdk_cliente.payment().get(id_pagamento)
-        pagamento = resposta.get("response", {})
+    async def linhas(self, tabela, colunas, *, limite=1, **filtros):
+        params = {"select": colunas, "limit": limite}
+        params.update((campo, f"eq.{valor}") for campo, valor in filtros.items())
+        resposta = await self.client.get(tabela, params=params)
+        resposta.raise_for_status()
+        return resposta.json()
 
-        status_pix = pagamento.get("status")
-        print(f"🔍 4. Status do PIX no Mercado Pago: {status_pix}")
+    async def rpc(self, nome, **parametros):
+        resposta = await self.client.post(f"rpc/overpag_{nome}", json=parametros)
+        resposta.raise_for_status()
+        return resposta.json() if resposta.content else None
 
-        if status_pix == "approved":
-            valor = pagamento.get("transaction_amount")
-            id_bruto = pagamento.get("external_reference")
 
-            if not id_bruto:
-                print("⚠️ 5. PIX aprovado, mas não veio de um Adesivo nosso. Ignorando.")
-                return {"status": "ok"}
+def clientes_http():
+    chave = os.environ["SUPABASE_KEY"]
+    if not chave or chave.startswith("sb_publishable_"):
+        raise RuntimeError("Configure a chave secreta do Supabase em SUPABASE_KEY")
+    headers = {"apikey": chave}
+    if not chave.startswith("sb_secret_"):
+        headers["Authorization"] = f"Bearer {chave}"
+    banco = httpx.AsyncClient(
+        base_url=f'{os.environ["SUPABASE_URL"].rstrip("/")}/rest/v1/',
+        headers=headers,
+        timeout=httpx.Timeout(5.0, connect=3.0, pool=0.5),
+        limits=httpx.Limits(max_connections=24, max_keepalive_connections=12, keepalive_expiry=10),
+        http2=False,
+    )
+    mercado_pago = httpx.AsyncClient(
+        base_url="https://api.mercadopago.com",
+        timeout=httpx.Timeout(8.0, connect=3.0, pool=0.5),
+        limits=httpx.Limits(max_connections=12, max_keepalive_connections=6),
+    )
+    return banco, mercado_pago
 
-            id_maquina_real = id_bruto.split("_")[0] 
-            print(f"🎯 5. PIX destinado para a máquina: {id_maquina_real}")
 
-            try:
-                # 1. Salva no banco (Segurança Contábil)
-                supabase.table("pagamentos").insert({
-                    "id_pix": int(id_pagamento),
-                    "valor": float(valor),
-                    "status": "approved",
-                    "processado": False,
-                    "id_maquina": id_maquina_real
-                }).execute()
-                print(f"✅ 6. PIX salvo no banco de dados!")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    banco, mercado_pago = clientes_http()
+    async with banco, mercado_pago:
+        app.state.banco = Banco(banco)
+        app.state.mercado_pago = mercado_pago
+        yield
 
-                # 2. 🔥 INJETA NO CACHE 🔥
-                if id_maquina_real not in cache_maquinas:
-                    cache_maquinas[id_maquina_real] = {"pagamento_pendente": None, "config": {}, "ultima_atualizacao": 0}
-                
-                cache_maquinas[id_maquina_real]["pagamento_pendente"] = {
-                    "id_pix": int(id_pagamento),
-                    "valor": float(valor)
-                }
 
-                # ==========================================================
-                # O REARME AUTOMÁTICO (Dinâmico e Anti-Bugs)
-                # ==========================================================
-                resp_user = requests.get("https://api.mercadopago.com/users/me", headers={"Authorization": f"Bearer {token_do_cliente}"})
-                user_id = resp_user.json().get("id")
+app = FastAPI(lifespan=lifespan)
 
-                if user_id:
-                    url_rearme = f"https://api.mercadopago.com/instore/orders/qr/seller/collectors/{user_id}/pos/{id_maquina_real}/qrs"
-                    id_unico_pedido = f"{id_maquina_real}_{int(time.time())}"
 
-                    pedido_rearme = {
-                        "external_reference": id_unico_pedido, 
-                        "title": "Calibrador Automotivo",
-                        "description": f"Ficha de R$ {valor}",
-                        "expiration_date": "2035-12-31T23:59:59.000-03:00",
-                        "total_amount": float(valor),
-                        "items": [
-                            {
-                                "title": "Tempo de Calibrador",
-                                "unit_price": float(valor),
-                                "quantity": 1,
-                                "unit_measure": "unit",
-                                "total_amount": float(valor)
-                            }
-                        ]
-                    }
-                    
-                    
-                    await asyncio.sleep(1.5) 
-                    
-                    resposta_rearme = requests.put(url_rearme, json=pedido_rearme, headers={"Authorization": f"Bearer {token_do_cliente}"})
-                    if resposta_rearme.status_code not in [200, 201]:
-                        print(f"❌ Erro no Rearme: {resposta_rearme.text}")
-                    else:
-                        print(f"🔄 7. Rearme concluído com sucesso!")
-                # ==========================================================
+def bearer(authorization: str | None):
+    partes = (authorization or "").split()
+    if len(partes) != 2 or partes[0].lower() != "bearer" or len(partes[1]) > 512:
+        raise HTTPException(401, "Credencial ausente ou inválida", headers={"WWW-Authenticate": "Bearer"})
+    return partes[1]
 
-            except Exception as e:
-                print(f"❌ ERRO CRÍTICO no banco de dados: {e}")
 
+def hash_terminal(request: Request):
+    return hashlib.sha256(bearer(request.headers.get("authorization")).encode()).hexdigest()
+
+
+async def autenticar_maquina(request: Request, id_maquina: str):
+    maquinas = await request.app.state.banco.linhas(
+        "overpag_maquinas", "id_maquina", id_maquina=id_maquina,
+        token_sha256=hash_terminal(request), habilitada="true",
+    )
+    if not maquinas:
+        raise HTTPException(403, "Credencial inválida para esta máquina")
+
+
+@app.exception_handler(httpx.HTTPError)
+async def erro_dependencia(request: Request, exc: httpx.HTTPError):
+    origem = getattr(exc, "request", None)
+    logger.warning(
+        "Falha de dependência rota=%s serviço=%s classe=%s status=%s",
+        getattr(request.scope.get("route"), "path", ""),
+        origem.url.host if origem is not None else "desconhecido",
+        type(exc).__name__, getattr(getattr(exc, "response", None), "status_code", None),
+    )
+    return JSONResponse(
+        {"detail": "Dependência temporariamente indisponível"}, status_code=503,
+        headers={"Retry-After": "3"},
+    )
+
+
+@app.get("/healthz")
+async def healthz():
     return {"status": "ok"}
 
-# =====================================================================
-# ROTA 2: ESP32 PERGUNTA AO SERVIDOR (COM SUPER CACHE)
-# =====================================================================
+
+@app.get("/readyz")
+async def readyz(request: Request):
+    await request.app.state.banco.linhas("overpag_webhooks", "id_cliente")
+    return {"status": "ok"}
+
+
+@app.post("/webhook/{id_conta_principal}")
+async def receber_webhook_legado(id_conta_principal: str, request: Request):
+    if os.environ.get("OVERPAG_REQUIRE_TOKEN_WEBHOOK") == "1":
+        raise HTTPException(404, "Webhook desconhecido")
+    return await processar_webhook(id_conta_principal, request)
+
+
+@app.post("/webhook/{id_conta_principal}/{token_webhook}")
+async def receber_webhook(id_conta_principal: str, token_webhook: str, request: Request):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token_webhook):
+        raise HTTPException(404, "Webhook desconhecido")
+    hash_token = hashlib.sha256(token_webhook.encode()).hexdigest()
+    contas_webhook = await request.app.state.banco.linhas(
+        "overpag_webhooks", "id_cliente", id_cliente=id_conta_principal, token_sha256=hash_token,
+    )
+    if not contas_webhook:
+        raise HTTPException(404, "Webhook desconhecido")
+    return await processar_webhook(id_conta_principal, request)
+
+
+async def processar_webhook(id_conta_principal: str, request: Request):
+    banco = request.app.state.banco
+    try:
+        dados = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        dados = {}
+    if not isinstance(dados, dict):
+        dados = {}
+
+    tipo = request.query_params.get("type") or request.query_params.get("topic") or dados.get("type")
+    if tipo and tipo != "payment":
+        return {"status": "ignorado"}
+
+    data = dados.get("data")
+    id_pagamento = (
+        request.query_params.get("data.id") or request.query_params.get("id")
+        or (data.get("id") if isinstance(data, dict) else None) or dados.get("id")
+    )
+    if not re.fullmatch(r"[1-9][0-9]{0,18}", str(id_pagamento)):
+        raise HTTPException(400, "Identificador de pagamento inválido")
+
+    contas = await banco.linhas("postos", "access_token", id_cliente=id_conta_principal)
+    if not contas or not contas[0]["access_token"]:
+        raise HTTPException(404, "Conta desconhecida")
+
+    resposta = await request.app.state.mercado_pago.get(
+        f"/v1/payments/{id_pagamento}",
+        headers={"Authorization": f'Bearer {contas[0]["access_token"]}'},
+    )
+    if resposta.status_code == 404:
+        return {"status": "ignorado"}
+    resposta.raise_for_status()
+    try:
+        pagamento = PagamentoMP.model_validate_json(resposta.content)
+    except ValidationError:
+        raise HTTPException(502, "Resposta inválida do Mercado Pago") from None
+    if (
+        str(pagamento.id) != str(id_pagamento) or pagamento.status != "approved"
+        or pagamento.payment_method_id != "pix" or pagamento.currency_id != "BRL"
+        or not pagamento.external_reference
+    ):
+        return {"status": "ignorado"}
+
+    estado = await banco.rpc(
+        "receber_pix", p_cliente=id_conta_principal, p_referencia=pagamento.external_reference,
+        p_pix=pagamento.id, p_valor=str(pagamento.transaction_amount),
+    )
+    return {"status": estado}
+
+
 @app.get("/verificar_pagamento/{id_maquina}")
-def verificar_pagamento(id_maquina: str):
-    try:
-        tempo_atual = time.time()
-        
-        if id_maquina not in cache_maquinas:
-            cache_maquinas[id_maquina] = {"pagamento_pendente": None, "config": {}, "ultima_atualizacao": 0}
-            
-        maquina = cache_maquinas[id_maquina]
+async def verificar_pagamento(id_maquina: str, request: Request, response: Response):
+    resultado = await request.app.state.banco.rpc(
+        "poll", p_maquina=id_maquina, p_token_sha256=hash_terminal(request),
+    )
+    if resultado is None:
+        raise HTTPException(403, "Credencial inválida para esta máquina")
+    response.headers["Cache-Control"] = "no-store"
+    return resultado
 
-        if tempo_atual - maquina["ultima_atualizacao"] > 60:
-            resposta_posto = supabase.table("postos").select("preco_pix, tempo_segundos, url_ota").eq("id_posto", id_maquina).execute()
-            
-            if resposta_posto.data:
-                maquina["config"] = resposta_posto.data[0]
-                
-                if maquina["pagamento_pendente"] is None:
-                    resp_pix_perdido = supabase.table("pagamentos").select("*").eq("processado", False).eq("id_maquina", id_maquina).limit(1).execute()
-                    if resp_pix_perdido.data and len(resp_pix_perdido.data) > 0:
-                        maquina["pagamento_pendente"] = {
-                            "id_pix": resp_pix_perdido.data[0]["id_pix"],
-                            "valor": resp_pix_perdido.data[0]["valor"]
-                        }
-                        
-                maquina["ultima_atualizacao"] = tempo_atual
-            else:
-                return {"status": "erro", "mensagem": "Máquina não configurada no banco"}
 
-        config = maquina["config"]
-        pagamento = maquina["pagamento_pendente"]
-        
-        preco_esperado = config.get("preco_pix", 2.0)
-        tempo_liberado = config.get("tempo_segundos", 240)
-        link_atualizacao = config.get("url_ota")
+@app.put("/maquinas/{id_maquina}/comandos/{comando}/reserva", status_code=204)
+async def reservar(id_maquina: str, comando: UUID, payload: ReservaPayload, request: Request):
+    await autenticar_maquina(request, id_maquina)
+    reservado = await request.app.state.banco.rpc(
+        "reservar", p_maquina=id_maquina, p_comando=str(comando), p_execucao=str(payload.execucao),
+    )
+    if not reservado:
+        raise HTTPException(409, "Comando indisponível para esta tentativa")
 
-        resposta_esp = {
-            "status": "pendente",
-            "preco_pix": preco_esperado,
-            "tempo_segundos": tempo_liberado
-        }
 
-        if link_atualizacao and len(link_atualizacao) > 10:
-            resposta_esp["url_ota"] = link_atualizacao
+@app.put("/maquinas/{id_maquina}/comandos/{comando}/resultado", status_code=204)
+async def finalizar(id_maquina: str, comando: UUID, payload: ConfirmacaoPayload, request: Request):
+    await autenticar_maquina(request, id_maquina)
+    finalizado = await request.app.state.banco.rpc(
+        "finalizar", p_maquina=id_maquina, p_comando=str(comando),
+        p_execucao=str(payload.execucao), p_estado=payload.estado,
+    )
+    if not finalizado:
+        raise HTTPException(409, "Resultado conflita com a execução registrada")
 
-        if pagamento:
-            valor_pago = pagamento["valor"]
-            id_pix = pagamento["id_pix"]
 
-            if valor_pago >= preco_esperado:
-                supabase.table("pagamentos").update({"processado": True}).eq("id_pix", id_pix).execute()
-                maquina["pagamento_pendente"] = None 
-                
-                print(f"🚀 BOMBA LIBERADA VIA CACHE! Máquina: {id_maquina} | Pagou: R${valor_pago}")
-                resposta_esp["status"] = "aprovado"
-                resposta_esp["tempo_liberado"] = tempo_liberado
-                return resposta_esp
-            else:
-                supabase.table("pagamentos").update({"processado": True}).eq("id_pix", id_pix).execute()
-                maquina["pagamento_pendente"] = None 
-                
-                print(f"⚠️ GOLPE BLOQUEADO! Máquina: {id_maquina} | Pagou R${valor_pago} (Esperado R${preco_esperado})")
-                return resposta_esp
-
-        return resposta_esp
-
-    except Exception as e:
-        print(f"Erro ao verificar máquina {id_maquina}: {e}")
-        return {"status": "erro", "mensagem": str(e)}
-
-# =====================================================================
-# ROTA 3: REGISTRAR MOEDAS FÍSICAS
-# =====================================================================
 @app.post("/registrar_moeda/{id_maquina}")
-async def registrar_moeda(id_maquina: str, payload: MoedaPayload):
-    try:
-        dados_moeda = {
-            "id_maquina": id_maquina,
-            "valor": payload.valor,
-            "tipo_pagamento": "moeda",
-            "status": "approved",
-            "processado": True 
-        }
-
-        supabase.table("pagamentos").insert(dados_moeda).execute()
-        print(f"🪙 SUCESSO: Moeda de R$ {payload.valor} salva na máquina {id_maquina}!")
-        return {"status": "sucesso", "mensagem": "Moeda gravada com sucesso"}
-
-    except Exception as e:
-        print(f"❌ Erro ao salvar moeda: {e}")
-        return {"status": "erro", "mensagem": str(e)}
+async def registrar_moeda(id_maquina: str, payload: MoedaPayload, request: Request):
+    await autenticar_maquina(request, id_maquina)
+    salvo = await request.app.state.banco.rpc(
+        "registrar_moeda", p_maquina=id_maquina, p_evento=str(payload.evento), p_valor=str(payload.valor),
+    )
+    if not salvo:
+        raise HTTPException(409, "Evento já registrado com outro valor")
+    return {"status": "sucesso"}
 
 
-# =====================================================================
-# ROTA 4: PONTUAX SOLICITA GERAÇÃO DE VOUCHER
-# =====================================================================
-@app.post(
-    "/api/pontuax/gerar_voucher",
-    tags=["Integração PontuaX"],
-    summary="Gera voucher de serviço",
-    description="Requer Authorization: Bearer {token_do_posto} no Header."
-)
+@app.post("/api/pontuax/gerar_voucher")
 async def gerar_voucher_pontuax(
-    payload: PedidoVoucherPayload, 
-    authorization: str = Header(None)
+    payload: PedidoVoucherPayload, request: Request,
+    idempotency_key: Annotated[UUID | None, Header()] = None,
 ):
-    # 🟢 CORREÇÃO 2: Blindagem contra Header mal formatado
-    if not authorization or not authorization.startswith("Bearer "):
-        return {"status": "erro", "mensagem": "Token ausente ou mal formatado"}
+    token = bearer(request.headers.get("authorization"))
+    banco = request.app.state.banco
+    cliente = await banco.rpc("cliente_pontuax", p_token=token)
+    if cliente is None:
+        raise HTTPException(403, "Credencial PontuaX inválida")
 
-    partes_token = authorization.split(" ")
-    if len(partes_token) < 2:
-        return {"status": "erro", "mensagem": "Formato de token inválido"}
-        
-    token_recebido = partes_token[1]
+    pedido = idempotency_key or uuid4()
+    for _ in range(3):
+        codigo = "".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(8))
+        try:
+            resultado = await banco.rpc(
+                "emitir_voucher", p_cliente=cliente, p_pedido=str(pedido),
+                p_servico=payload.tipo_servico, p_codigo=codigo,
+            )
+            break
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 409 or exc.response.json().get("code") != "23505":
+                raise
+    else:
+        raise HTTPException(503, "Não foi possível emitir um código único")
 
-    try:
-        resposta_grupo = supabase.table("postos").select("id_cliente").eq("token_pontuax", token_recebido).limit(1).execute()
-
-        if not resposta_grupo.data:
-            return {"status": "erro", "mensagem": "Acesso negado. Token inválido."}
-
-        cliente_dono = resposta_grupo.data[0]["id_cliente"] 
-        
-        codigo_gerado = gerar_token_seguro()
-        
-        supabase.table("vouchers").insert({
-            "codigo_barras": codigo_gerado,
-            "id_cliente": cliente_dono,
-            "tipo_servico": payload.tipo_servico.lower(),
-            "status": "pendente"
-        }).execute()
-        
-        print(f"✅ Voucher {codigo_gerado} gerado! Serviço: {payload.tipo_servico} | Cliente: {cliente_dono}")
-        
-        return {
-            "status": "sucesso", 
-            "codigo_barras": codigo_gerado
-        }
-        
-    except Exception as e:
-        print(f"❌ Erro ao gerar voucher: {e}")
-        return {"status": "erro", "mensagem": "Falha interna"}
+    if resultado["status"] == "conflito":
+        raise HTTPException(409, "Pedido já registrado com outro serviço")
+    return resultado
 
 
-# =====================================================================
-# ROTA 5: ESP32 VALIDA A LEITURA DO GM65 (QR CODE / BARCODE)
-# =====================================================================
 @app.post("/validar_qr/{id_maquina}")
-async def validar_qr_maquina(id_maquina: str, payload: LeituraGM65Payload):
-    codigo_recebido = payload.codigo
-    
-    try:
-        resposta_maquina = supabase.table("postos").select("id_cliente, tipo_servico, tempo_segundos").eq("id_posto", id_maquina).execute()
-        
-        if not resposta_maquina.data:
-            print(f"❌ Máquina {id_maquina} não encontrada no BD.")
-            return {"status": "erro", "mensagem": "Máquina não configurada."}
-            
-        dados_maquina = resposta_maquina.data[0]
-        cliente_da_maquina = dados_maquina["id_cliente"]
-        servico_da_maquina = dados_maquina["tipo_servico"]
-        tempo_fixo_maquina = dados_maquina["tempo_segundos"]
-        
-        resposta_voucher = supabase.table("vouchers").select("*")\
-            .eq("codigo_barras", codigo_recebido)\
-            .eq("id_cliente", cliente_da_maquina)\
-            .eq("tipo_servico", servico_da_maquina)\
-            .eq("status", "pendente")\
-            .execute()
-            
-        if resposta_voucher.data and len(resposta_voucher.data) > 0:
-            voucher_valido = resposta_voucher.data[0]
-            
-            supabase.table("vouchers").update({"status": "usado"}).eq("id", voucher_valido["id"]).execute()
-                
-            print(f"🚀 VOUCHER APROVADO! Máquina: {id_maquina} | Tempo: {tempo_fixo_maquina}s.")
-            
-            return {"status": "aprovado", "tempo_liberado": tempo_fixo_maquina}
-            
-        else:
-            print(f"⚠️ VOUCHER NEGADO! Lida na {id_maquina}. Código: {codigo_recebido}")
-            return {"status": "negado"}
-            
-    except Exception as e:
-        print(f"❌ Erro crítico: {e}")
-        return {"status": "erro"}
+async def validar_qr_maquina(id_maquina: str, payload: LeituraGM65Payload, request: Request):
+    await autenticar_maquina(request, id_maquina)
+    resultado = await request.app.state.banco.rpc(
+        "resgatar_voucher", p_maquina=id_maquina, p_codigo=payload.codigo,
+        p_tentativa=str(payload.tentativa),
+    )
+    if resultado["status"] == "conflito":
+        raise HTTPException(409, "Tentativa já registrada com outro código")
+    if resultado["status"] == "indisponivel":
+        raise HTTPException(503, "Serviço indisponível nesta máquina")
+    return resultado

@@ -1,0 +1,84 @@
+"""Worker do rearme de QR híbrido para uma instância paralela do OverPag."""
+import asyncio
+import logging
+from urllib.parse import quote
+from uuid import uuid4
+
+import httpx
+
+from main import Banco, clientes_http
+
+logger = logging.getLogger(__name__)
+
+
+async def rearmar(banco, mercado_pago, tarefa):
+    postos = await banco.linhas(
+        "postos", "access_token", id_cliente=tarefa["id_cliente"], id_posto=tarefa["id_maquina"],
+    )
+    if not postos or not postos[0]["access_token"]:
+        return "Conta ou caixa sem credencial"
+
+    headers = {"Authorization": f'Bearer {postos[0]["access_token"]}'}
+    usuario = await mercado_pago.get("/users/me", headers=headers)
+    usuario.raise_for_status()
+    coletor = usuario.json().get("id")
+    if not str(coletor).isdecimal():
+        return "Identificador de coletor inválido"
+
+    caixa = quote(tarefa["id_maquina"], safe="")
+    valor = float(tarefa["valor"])
+    pedido = {
+        "external_reference": f'{tarefa["id_maquina"]}_rearme_{tarefa["id"]}',
+        "title": "Calibrador Automotivo",
+        "description": f"Ficha de R$ {valor:.2f}",
+        "expiration_date": "2035-12-31T23:59:59.000-03:00",
+        "total_amount": valor,
+        "items": [
+            {
+                "title": "Tempo de Calibrador",
+                "unit_price": valor,
+                "quantity": 1,
+                "unit_measure": "unit",
+                "total_amount": valor,
+            }
+        ],
+    }
+    resposta = await mercado_pago.put(
+        f"/instore/orders/qr/seller/collectors/{coletor}/pos/{caixa}/qrs",
+        headers=headers, json=pedido,
+    )
+    resposta.raise_for_status()
+    return None
+
+
+async def executar():
+    client, mercado_pago = clientes_http()
+    async with client, mercado_pago:
+        banco = Banco(client)
+        while True:
+            try:
+                lease = str(uuid4())
+                tarefas = await banco.rpc("pegar_rearme", p_lease=lease)
+                if not tarefas:
+                    await asyncio.sleep(2)
+                    continue
+
+                tarefa = tarefas[0]
+                try:
+                    erro = await asyncio.wait_for(rearmar(banco, mercado_pago, tarefa), timeout=25)
+                except httpx.HTTPStatusError as exc:
+                    erro = f"Dependência retornou HTTP {exc.response.status_code}"
+                except (httpx.RequestError, TimeoutError, ValueError) as exc:
+                    erro = type(exc).__name__
+
+                await banco.rpc("finalizar_rearme", p_id=tarefa["id"], p_lease=lease, p_erro=erro)
+                if erro:
+                    logger.warning("Rearme adiado caixa=%s erro=%s", tarefa["id_maquina"], erro)
+            except httpx.HTTPError as exc:
+                logger.warning("Fila de rearme indisponível classe=%s", type(exc).__name__)
+                await asyncio.sleep(5)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(executar())
