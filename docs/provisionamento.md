@@ -1,5 +1,38 @@
 # Cadastrar uma máquina
 
+## Assistente único
+
+Execute na raiz do projeto:
+
+```sh
+.venv/bin/python -m scripts.cadastrar_cliente
+```
+
+O assistente pergunta cliente, máquina e dados da loja. Reutiliza o webhook salvo
+para o mesmo cliente, gera os tokens, cadastra no Supabase, cria loja/caixa/pedido,
+consulta o endereço Pix e verifica estado ATIVA e valor. Copia automaticamente
+`overpag_config.h` para `firmware/V5_1_6/`, guardando backup da configuração anterior.
+O Arduino IDE usará esse arquivo na próxima compilação; a gravação depende da
+placa conectada e da porta selecionada.
+
+Para retomar a máquina atual sem preencher tudo:
+
+```sh
+.venv/bin/python -m scripts.cadastrar_cliente --cliente postokkj --maquina maquinaxy
+```
+
+Para substituir explicitamente o pedido ativo no caixa de homologação, acrescente
+`--renovar-pix`. Um pedido pago não pode ser revalidado apenas pela flag local.
+O assistente verifica a cobrança publicada a cada retomada e para se estiver inativa.
+A consulta de cobrança via HTTPS não equivale a confirmar que um banco liquidará o Pix.
+
+A API agora inicia o processador da fila de rearme no próprio serviço web por
+padrão (`OVERPAG_RUN_REARME=1`). É necessário publicar a versão atualizada no Render.
+Para operar apenas com worker separado, defina `OVERPAG_RUN_REARME=0` na API.
+Com o serviço gratuito suspenso, o worker interno também fica suspenso; ele volta
+quando o serviço acorda. O processamento usa leases no banco para evitar duas
+aquisições concorrentes da mesma tarefa.
+
 `scripts/provisionar_maquina.py` cria ou reutiliza uma loja Mercado Pago e cria um caixa nela,
 registra a máquina e o webhook no Supabase e cria o primeiro pedido de QR híbrido.
 O ID da loja não é o ID do cliente nem o ID da conta: consulte suas lojas no Mercado Pago.

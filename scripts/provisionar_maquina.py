@@ -3,6 +3,8 @@
 Não execute em um caixa em operação. Use --help e docs/provisionamento.md.
 """
 import argparse
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -143,11 +145,58 @@ def exportar_arquivos(pasta, estado, ca):
     salvar(pasta/'overpag_config.h', cabecalho)
 
 
+def verificar_pix(client, codigo, preco):
+    if codigo[-8:-4] != '6304' or f'{binascii.crc_hqx(codigo[:-4].encode(), 0xffff):04X}' != codigo[-4:].upper():
+        raise ValueError('CRC do QR Pix inválido.')
+    i = 0
+    url = None
+    while i < len(codigo):
+        tag, n = codigo[i:i+2], int(codigo[i+2:i+4])
+        valor = codigo[i+4:i+4+n]
+        i += 4+n
+        if tag == '26':
+            j = 0
+            while j < len(valor):
+                campo, tamanho = valor[j:j+2], int(valor[j+2:j+4])
+                if campo == '25':
+                    url = 'https://' + valor[j+4:j+4+tamanho]
+                j += 4+tamanho
+    if not url or urlparse(url).hostname not in ('pix-qr.mercadopago.com', 'pix-qr-h.mercadopago.com'):
+        raise ValueError('QR não contém URL Pix reconhecida do Mercado Pago.')
+    # Cliente independente sem bearer. A URL pública não recebe credenciais MP.
+    resposta = client.get(url)
+    resposta.raise_for_status()
+    dados = json.loads(base64.urlsafe_b64decode(resposta.text.split('.')[1]+'==='))
+    # A consulta HTTPS confirma os dados publicados; não valida assinatura JWS offline.
+    if dados.get('status') != 'ATIVA' or Decimal(dados['valor']['original']) != Decimal(str(preco)) or not dados.get('chave'):
+        raise ValueError('Cobrança Pix não está ativa, sem chave ou com valor divergente.')
+    return {'status': dados['status'], 'valor': dados['valor']['original'],
+            'expiracao_segundos': dados.get('calendario', {}).get('expiracao')}
+
+
+def instalar_arduino(pasta, destino):
+    destino = Path(destino)
+    if not (destino/'V5_1_6.ino').is_file():
+        raise ValueError('Pasta do Arduino não contém V5_1_6.ino.')
+    arquivo = destino/'overpag_config.h'
+    novo = (pasta/'overpag_config.h').read_text()
+    if arquivo.exists() and arquivo.read_text() != novo:
+        backup = pasta/f'overpag_config.anterior.{uuid4().hex}.h'
+        salvar(backup, arquivo.read_text())
+    salvar(arquivo, novo)
+    print(f'Configuração instalada no sketch: {destino.resolve()}')
+
+
 def argumentos():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--maquina', required=True, help='ID único, letras/números, até 40 caracteres')
-    p.add_argument('--cliente', required=True, help='Mesmo id_cliente usado no webhook')
-    loja = p.add_mutually_exclusive_group(required=True)
+    p.add_argument('--retomar', type=Path, help='Pasta privada de uma máquina já cadastrada')
+    p.add_argument('--renovar-pix', action='store_true', help='Substitui o pedido ativo do caixa de teste')
+    p.add_argument('--instalar-arduino', action='store_true', help='Copia configuração com backup para o sketch')
+    p.add_argument('--sketch', type=Path, default=Path(__file__).resolve().parents[1]/'firmware/V5_1_6')
+    p.add_argument('--verificar-pix', action='store_true', help='Consulta cobrança Pix pública e valida estado/valor')
+    p.add_argument('--maquina', help='ID único, letras/números, até 40 caracteres')
+    p.add_argument('--cliente', help='Mesmo id_cliente usado no webhook')
+    loja = p.add_mutually_exclusive_group()
     loja.add_argument('--loja', help='ID numérico da loja já criada no Mercado Pago')
     loja.add_argument('--dados-loja', type=Path, help='JSON com nome, external_id e endereço para criar/reutilizar loja')
     p.add_argument('--nome', default='Calibrador')
@@ -155,11 +204,25 @@ def argumentos():
     p.add_argument('--segundos', type=int, default=240)
     p.add_argument('--servico', default='calibrador')
     p.add_argument('--api', default='https://overpag-newversion.onrender.com')
-    p.add_argument('--ca', type=Path, required=True, help='CA PEM da API HTTPS, verificada pelo operador')
+    p.add_argument('--ca', type=Path, default=Path('/etc/ssl/certs/GTS_Root_R4.pem'), help='CA PEM da API HTTPS')
     p.add_argument('--rearme', action='store_true', help='Exige python -m backend.rearmar_pix rodando no Render')
-    p.add_argument('--aceitar-legado', action='store_true', required=True,
+    p.add_argument('--ativar-rearme', action='store_true', help='Habilita rearme da máquina cadastrada')
+    p.add_argument('--aceitar-legado', action='store_true',
                    help='Confirma uso da API híbrida legada compatível com este backend')
-    return p.parse_args()
+    a = p.parse_args()
+    if a.retomar:
+        estado = json.loads((a.retomar/'segredos.json').read_text())
+        for campo, valor in estado['config'].items():
+            if campo != 'dados_loja':
+                setattr(a, campo, valor)
+        if 'dados_loja' in estado['config']:
+            a.dados_loja = a.retomar/'loja.json'
+            salvar(a.dados_loja, json.dumps(estado['config']['dados_loja']))
+    if not a.maquina or not a.cliente or not (a.loja or a.dados_loja):
+        p.error('Informe máquina, cliente e loja/dados-loja, ou use --retomar PASTA.')
+    if not a.aceitar_legado:
+        p.error('Informe --aceitar-legado para o backend atual.')
+    return a
 
 
 def executar(a):
@@ -188,7 +251,15 @@ def executar(a):
     chave = os.environ['SUPABASE_KEY']
     if not chave or chave.startswith('sb_publishable_'):
         raise ValueError('SUPABASE_KEY precisa ser secreta/service_role.')
-    mp_token = os.environ.get('MP_ACCESS_TOKEN') or getpass('Access token do Mercado Pago: ')
+    mp_token = os.environ.get('MP_ACCESS_TOKEN')
+    if not mp_token and getattr(a, 'retomar', None):
+        headers_token = {'apikey': chave}
+        if not chave.startswith('sb_secret_'):
+            headers_token['Authorization'] = 'Bearer '+chave
+        with httpx.Client(base_url=os.environ['SUPABASE_URL'].rstrip('/')+'/rest/v1/', headers=headers_token, timeout=30) as b:
+            linhas = chamar(b, 'GET', 'postos', params={'id_posto':'eq.'+a.maquina, 'id_cliente':'eq.'+a.cliente, 'select':'access_token'})
+            mp_token = linhas[0].get('access_token') if linhas else None
+    mp_token = mp_token or getpass('Access token do Mercado Pago: ')
     if not mp_token:
         raise ValueError('Informe o access token do Mercado Pago.')
     pasta = Path('provisionados') / a.cliente / a.maquina
@@ -235,6 +306,18 @@ def executar(a):
         garantir(banco, 'postos', 'id_posto', a.maquina,
                  {'id_posto': a.maquina, 'id_cliente': a.cliente, 'tipo_servico': a.servico,
                   'preco_pix': str(preco), 'tempo_segundos': a.segundos, 'access_token': mp_token})
+        existentes = chamar(banco, 'GET', 'overpag_maquinas', params={'id_maquina':'eq.'+a.maquina,'select':'*'})
+        if existentes and existentes[0].get('token_sha256') == sha(estado['token_maquina']):
+            if existentes[0].get('rearmar_pix') or getattr(a, 'ativar_rearme', False):
+                if not existentes[0].get('rearmar_pix'):
+                    chamar(banco, 'PATCH', 'overpag_maquinas', params={'id_maquina':'eq.'+a.maquina}, json={'rearmar_pix':True})
+                a.rearme = True
+                estado['config']['rearme'] = True
+                salvar(estado_path, json.dumps(estado, indent=2))
+        elif not existentes and getattr(a, 'ativar_rearme', False):
+            a.rearme = True
+            estado['config']['rearme'] = True
+            salvar(estado_path, json.dumps(estado, indent=2))
         garantir(banco, 'overpag_maquinas', 'id_maquina', a.maquina,
                  {'id_maquina': a.maquina, 'token_sha256': sha(estado['token_maquina']),
                   'habilitada': True, 'rearmar_pix': a.rearme})
@@ -260,24 +343,40 @@ def executar(a):
                 'external_id': a.maquina}, headers={'X-Idempotency-Key': estado['pedido']})
             salvar(estado_path, json.dumps(estado, indent=2))
         webhook = f"{a.api.rstrip('/')}/webhook/{a.cliente}/{estado['token_webhook']}"
+        if getattr(a, 'renovar_pix', False) and estado.get('pedido_criado'):
+            estado.setdefault('historico_pedidos', []).append(estado['pedido'])
+            estado['pedido'] = str(uuid4())
+            estado['pedido_criado'] = False
+            salvar(estado_path, json.dumps(estado, indent=2))
         if not estado.get('pedido_criado'):
             valor = float(preco)
-            chamar(mp, 'PUT', f'/instore/orders/qr/seller/collectors/{coletor}/pos/{a.maquina}/qrs',
+            estado['resposta_pedido'] = chamar(mp, 'PUT', f'/instore/orders/qr/seller/collectors/{coletor}/pos/{a.maquina}/qrs',
                    json={'external_reference': a.maquina+'_'+estado['pedido'],
                          'title': a.nome, 'description': 'Tempo de calibrador',
                          'notification_url': webhook, 'total_amount': valor,
-                         'expiration_date': (datetime.now(timezone.utc)+timedelta(days=30)).isoformat(timespec='milliseconds'),
+                         'expiration_date': (datetime.now(timezone.utc)+timedelta(days=1)).isoformat(timespec='milliseconds'),
                          'items': [{'title': a.nome, 'unit_price': valor, 'quantity': 1,
                                     'unit_measure': 'unit', 'total_amount': valor}]})
             estado['pedido_criado'] = True
             salvar(estado_path, json.dumps(estado, indent=2))
+        if getattr(a, 'verificar_pix', False):
+            atual = chamar(mp, 'GET', f"/pos/{estado['caixa']['id']}")
+            estado['caixa'] = atual
+            with httpx.Client(timeout=30) as publico:
+                resultado = verificar_pix(publico, atual['qr_code'], preco)
+            salvar(pasta/'verificacao_pix.json', json.dumps(resultado, indent=2))
+            salvar(estado_path, json.dumps(estado, indent=2))
+            print('Pix publicado: ATIVA; valor conferido. Liquidação bancária ainda requer pagamento.')
         exportar_arquivos(pasta, estado, ca)
+        if getattr(a, 'instalar_arduino', False):
+            instalar_arduino(pasta, a.sketch)
     print(f'Cadastro e pedido criados. Arquivos privados: {pasta.resolve()}')
     print(f'Loja Mercado Pago: {loja_id}')
-    print('Copie overpag_config.h para a pasta do sketch e grave o ESP32.')
+    print('Grave o sketch no ESP32 pelo Arduino IDE.' if getattr(a, 'instalar_arduino', False) else
+          'Copie overpag_config.h para a pasta do sketch e grave o ESP32.')
     print('Configure notificações payment no painel MP usando webhook.txt.')
     print('Valide /readyz e o polling da máquina antes de receber pagamentos.')
-    print('Rearme: execute python -m backend.rearmar_pix em processo separado.' if a.rearme else
+    print('Rearme habilitado: requer API atualizada com OVERPAG_RUN_REARME=1 (ou worker separado).' if a.rearme else
           'Pedido inicial pronto; sem rearme automático após o pagamento.')
 
 

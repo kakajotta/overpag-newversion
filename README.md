@@ -1,5 +1,11 @@
 # OverPag
 
+Para cadastrar cliente e máquina em um único assistente no computador, execute
+`.venv/bin/python -m scripts.cadastrar_cliente`. Ele também verifica a cobrança
+Pix e instala os tokens e a CA no sketch, guardando backup do arquivo anterior.
+A API inclui o processamento de rearme por padrão; um worker separado é opcional
+com `OVERPAG_RUN_REARME=0` no serviço web.
+
 ## Estrutura do projeto
 
 ```text

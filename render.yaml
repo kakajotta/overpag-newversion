@@ -15,3 +15,5 @@ services:
         sync: false
       - key: OVERPAG_REQUIRE_TOKEN_WEBHOOK
         value: '1'
+      - key: OVERPAG_RUN_REARME
+        value: '1'

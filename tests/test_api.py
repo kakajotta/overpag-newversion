@@ -21,7 +21,7 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
         self.id_execucao = uuid4()
 
         self.token_webhook = "credencial-ficticia-de-webhook-para-teste"
-        self.enterContext(patch.dict(os.environ, {"OVERPAG_REQUIRE_TOKEN_WEBHOOK": "0"}))
+        self.enterContext(patch.dict(os.environ, {"OVERPAG_REQUIRE_TOKEN_WEBHOOK": "0", "OVERPAG_RUN_REARME": "0"}))
 
         def banco(request):
             dados = json.loads(request.content) if request.content else None

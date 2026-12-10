@@ -1,10 +1,11 @@
+import asyncio
 import hashlib
 import logging
 import os
 import re
 import secrets
 import string
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
@@ -97,7 +98,17 @@ async def lifespan(app: FastAPI):
     async with banco, mercado_pago:
         app.state.banco = Banco(banco)
         app.state.mercado_pago = mercado_pago
-        yield
+        tarefa_rearme = None
+        if os.environ.get('OVERPAG_RUN_REARME', '1') == '1':
+            from backend.rearmar_pix import executar
+            tarefa_rearme = asyncio.create_task(executar(), name='overpag-rearme')
+        try:
+            yield
+        finally:
+            if tarefa_rearme:
+                tarefa_rearme.cancel()
+                with suppress(asyncio.CancelledError):
+                    await tarefa_rearme
 
 
 app = FastAPI(lifespan=lifespan)
@@ -140,7 +151,7 @@ async def erro_dependencia(request: Request, exc: httpx.HTTPError):
 
 @app.get("/healthz")
 async def healthz():
-    return {"status": "ok"}
+    return {"status": "ok", "rearme_integrado": os.environ.get('OVERPAG_RUN_REARME', '1') == '1'}
 
 
 @app.get("/readyz")

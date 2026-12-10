@@ -1,6 +1,7 @@
 """Worker do rearme de QR híbrido para uma instância paralela do OverPag."""
 import asyncio
 import logging
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -19,6 +20,9 @@ async def rearmar(banco, mercado_pago, tarefa):
         return "Conta ou caixa sem credencial"
 
     headers = {"Authorization": f'Bearer {postos[0]["access_token"]}'}
+    webhooks = await banco.linhas('overpag_webhooks', 'id_cliente', id_cliente=tarefa['id_cliente'])
+    if not webhooks:
+        return 'Conta sem webhook cadastrado'
     usuario = await mercado_pago.get("/users/me", headers=headers)
     usuario.raise_for_status()
     coletor = usuario.json().get("id")
@@ -31,7 +35,7 @@ async def rearmar(banco, mercado_pago, tarefa):
         "external_reference": f'{tarefa["id_maquina"]}_rearme_{tarefa["id"]}',
         "title": "Calibrador Automotivo",
         "description": f"Ficha de R$ {valor:.2f}",
-        "expiration_date": "2035-12-31T23:59:59.000-03:00",
+        "expiration_date": (datetime.now(timezone.utc)+timedelta(days=1)).isoformat(timespec='milliseconds'),
         "total_amount": valor,
         "items": [
             {
