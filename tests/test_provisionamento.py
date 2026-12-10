@@ -28,6 +28,8 @@ class ProvisionamentoTest(unittest.TestCase):
             api='https://api.test', ca=self.ca, rearme=False)
         self.tabelas = {}
         self.mutacoes = []
+        self.lojas = []
+        self.erro_busca = None
         original = httpx.Client
 
         def handler(req):
@@ -43,11 +45,21 @@ class ProvisionamentoTest(unittest.TestCase):
                 self.mutacoes.append((req.url.path, dados))
             if req.url.path == '/users/me':
                 return httpx.Response(200, json={'id': 7})
+            if req.url.path == '/users/7/stores/search':
+                if self.erro_busca:
+                    status, codigo = self.erro_busca
+                    return httpx.Response(status, json={'error': codigo})
+                return httpx.Response(200, json={'results': self.lojas})
+            if req.url.path == '/users/7/stores':
+                loja = {**dados, 'id': 123}
+                self.lojas.append(loja)
+                return httpx.Response(201, json=loja)
             if req.url.path == '/stores/123':
                 return httpx.Response(200, json={'user_id': 7})
             if req.url.path == '/pos':
                 return httpx.Response(200, json={'results': []} if req.method == 'GET'
-                    else {'id': 42, 'qr': {'code': 'qr-ficticio'}})
+                    else {'id': 42, 'qr': {'image': 'https://imagem.test/qr.png'},
+                          'qr_code': 'qr-ficticio'})
             return httpx.Response(201)
 
         self.enterContext(patch.object(script.httpx, 'Client',
@@ -83,3 +95,103 @@ class ProvisionamentoTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.executar()
         self.assertEqual(self.mutacoes, [])
+
+    def dados_loja(self):
+        return {'name': 'Loja de teste', 'external_id': 'LOJA01', 'location': {
+            'street_number': '10', 'street_name': 'Rua Teste', 'city_name': 'São Paulo',
+            'state_name': 'São Paulo', 'latitude': -23.55, 'longitude': -46.63}}
+
+    def preparar_loja(self):
+        self.args.loja = None
+        self.args.dados_loja = Path('loja.json')
+        self.args.dados_loja.write_text(json.dumps(self.dados_loja()))
+
+    def test_cria_loja_caixa_pedido_e_retoma_sem_duplicar(self):
+        self.preparar_loja()
+        self.executar()
+        self.executar()
+        self.assertEqual([x[0] for x in self.mutacoes], [
+            '/users/7/stores', '/pos',
+            '/instore/orders/qr/seller/collectors/7/pos/maquina01/qrs'])
+        self.assertEqual(self.mutacoes[1][1]['store_id'], 123)
+
+    def test_reutiliza_loja_existente_da_conta(self):
+        self.preparar_loja()
+        self.lojas = [{**self.dados_loja(), 'id': 123}]
+        self.executar()
+        self.assertEqual(len(self.lojas), 1)
+        self.assertEqual(self.mutacoes[0][0], '/pos')
+
+    def test_store_not_found_cria_loja_e_conclui_fluxo(self):
+        self.preparar_loja()
+        self.erro_busca = (404, 'store_not_found')
+        self.executar()
+        self.assertEqual(len(self.lojas), 1)
+        self.assertEqual(self.mutacoes[0][0], '/users/7/stores')
+        self.assertTrue(Path('provisionados/cliente/maquina01/qrcode.svg').is_file())
+
+    def test_outros_erros_de_busca_nao_criam_loja(self):
+        self.preparar_loja()
+        for erro in ((404, 'route_not_found'), (403, 'forbidden'), (500, 'store_not_found')):
+            with self.subTest(erro=erro):
+                self.erro_busca = erro
+                with self.assertRaises(RuntimeError):
+                    self.executar()
+                self.assertEqual(self.mutacoes, [])
+
+    def test_endereco_invalido_nao_cria_recursos(self):
+        self.preparar_loja()
+        dados = self.dados_loja()
+        dados['location']['latitude'] = None
+        self.args.dados_loja.write_text(json.dumps(dados))
+        with self.assertRaisesRegex(ValueError, 'latitude'):
+            self.executar()
+        self.assertEqual(self.tabelas, {})
+        self.assertEqual(self.mutacoes, [])
+
+    def test_loja_divergente_nao_e_modificada(self):
+        self.preparar_loja()
+        self.lojas = [{**self.dados_loja(), 'id': 123, 'name': 'Outra loja'}]
+        with self.assertRaisesRegex(ValueError, 'diverge'):
+            self.executar()
+        self.assertEqual(self.mutacoes, [])
+
+    def test_403_informa_permissao_sem_expor_corpo_secreto(self):
+        # Testa diretamente a chamada com o Client real sob o mock já instalado.
+        class BancoRecusado:
+            base_url = httpx.URL('https://banco.test')
+
+            def request(self, *args, **kwargs):
+                return httpx.Response(403, json={'code': '42501', 'message': 'segredo-nao-exibir'})
+
+        with self.assertRaises(RuntimeError) as erro:
+            script.chamar(BancoRecusado(), 'POST', 'overpag_webhooks', json={})
+        self.assertIn('003_provisionamento.sql', str(erro.exception))
+        self.assertIn('42501', str(erro.exception))
+        self.assertNotIn('segredo-nao-exibir', str(erro.exception))
+
+    def test_timeout_identifica_operacao_sem_expor_token(self):
+        class SemResposta:
+            base_url = httpx.URL('https://api.mercadopago.com')
+
+            def request(self, *args, **kwargs):
+                raise httpx.ReadTimeout('segredo-nao-exibir')
+
+        with self.assertRaises(RuntimeError) as erro:
+            script.chamar(SemResposta(), 'GET', '/users/7/stores/search')
+        self.assertIn('ReadTimeout', str(erro.exception))
+        self.assertIn('/users/7/stores/search', str(erro.exception))
+        self.assertNotIn('segredo-nao-exibir', str(erro.exception))
+
+    def test_exportacao_local_aceita_formatos_qr_sem_chamadas_externas(self):
+        self.executar()
+        pasta = Path('provisionados/cliente/maquina01')
+        estado = json.loads((pasta/'segredos.json').read_text())
+        mutacoes = len(self.mutacoes)
+        for caixa in ({'qr_code': 'qr-raiz', 'qr': {'image': 'imagem'}},
+                      {'qr_response': {'qr_code': 'qr-v2'}},
+                      {'qr': {'code': 'qr-legado'}}):
+            estado['caixa'] = caixa
+            script.exportar_arquivos(pasta, estado, self.ca.read_text())
+            self.assertIn('<svg', (pasta/'qrcode.svg').read_text())
+        self.assertEqual(len(self.mutacoes), mutacoes)

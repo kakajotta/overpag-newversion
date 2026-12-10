@@ -1,0 +1,13 @@
+{
+  "name": "POSTO KKJ",
+  "external_id": "LOJA01",
+  "location": {
+    "street_number": "375",
+    "street_name": "MARECHAL DEODORO",
+    "city_name": "MONTES CLAROS",
+    "state_name": "MINAS GERAIS",
+    "latitude": null,
+    "longitude": null,
+    "reference": ""
+  }
+}

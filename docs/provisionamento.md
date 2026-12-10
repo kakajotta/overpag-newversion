@@ -1,11 +1,38 @@
 # Cadastrar uma máquina
 
-`scripts/provisionar_maquina.py` cria um caixa dentro de uma **loja Mercado Pago já existente**,
+`scripts/provisionar_maquina.py` cria ou reutiliza uma loja Mercado Pago e cria um caixa nela,
 registra a máquina e o webhook no Supabase e cria o primeiro pedido de QR híbrido.
 O ID da loja não é o ID do cliente nem o ID da conta: consulte suas lojas no Mercado Pago.
 O script usa o mesmo fluxo **legado** de `backend/rearmar_pix.py`. O Mercado Pago marcou esses
 endpoints para descontinuação; não é uma implementação da nova Orders API.
 Se sua conta só aceitar Orders, será necessário migrar também o webhook e o worker.
+
+## Criar a loja automaticamente
+
+Em vez de `--loja`, use `--dados-loja CAMINHO_DO_JSON`. Copie o modelo
+[loja.example.json](loja.example.json) para `provisionados/loja.json` e preencha
+nome, identificador externo estável, endereço e coordenadas reais. Crie a pasta
+`provisionados/` se necessário. Substitua `null` de latitude/longitude por números
+com ponto decimal. Não use um endereço fictício em uma conta real.
+
+```sh
+python -m scripts.provisionar_maquina \
+  --maquina maquina01 --cliente SEU_ID_CLIENTE \
+  --dados-loja provisionados/loja.json \
+  --preco 2.00 --segundos 240 \
+  --ca /etc/ssl/certs/GTS_Root_R4.pem --aceitar-legado
+```
+
+O access token identifica o vendedor por `/users/me`. O script procura o
+`external_id` da loja na conta; se não encontrar, cria via
+`POST /users/{user_id}/stores`. Se encontrar uma loja com esse identificador,
+valida nome e coordenadas antes de reutilizar, sem alterar a loja.
+O ID retornado é usado para criar o caixa e fica salvo em `segredos.json`.
+Nas próximas máquinas do mesmo estabelecimento, reutilize o mesmo JSON.
+Não forneça `--loja` junto com `--dados-loja`.
+
+O access token sozinho não fornece o endereço do estabelecimento. Esses campos
+são exigidos pela [API de criação de loja](https://www.mercadopago.com.br/developers/pt/reference/in-person-payments/point/stores/create-store/post).
 
 ## Preparação
 

@@ -35,12 +35,38 @@ def salvar(path, texto):
     os.replace(temporario, path)
 
 
-def chamar(client, metodo, caminho, **kwargs):
-    resposta = client.request(metodo, caminho, **kwargs)
+def chamar(client, metodo, caminho, *, vazio_quando=None, **kwargs):
+    print(f'API: {client.base_url.host} {metodo} {caminho}', flush=True)
+    try:
+        resposta = client.request(metodo, caminho, **kwargs)
+    except httpx.RequestError as exc:
+        motivo = ('tempo de resposta esgotado' if isinstance(exc, httpx.TimeoutException)
+                  else 'falha de conexão/DNS/TLS' if isinstance(exc, httpx.ConnectError)
+                  else 'conexão interrompida ou resposta HTTP inválida')
+        raise RuntimeError(
+            f'{client.base_url.host}: {metodo} {caminho}: {type(exc).__name__} '
+            f'({motivo}). Estado local preservado; não apague a pasta provisionados.'
+        ) from None
     if not resposta.is_success:
-        # Não exibe corpo/URL: podem conter tokens, webhook ou dados privados.
-        raise RuntimeError(f'{client.base_url.host}: HTTP {resposta.status_code}. '
-                           'Confira credenciais, permissões e compatibilidade da API.')
+        # Exibe operação e códigos, nunca corpo bruto, headers ou query com tokens.
+        codigos = []
+        try:
+            erro = resposta.json()
+            if isinstance(erro, dict):
+                for valor in (erro.get('code'), erro.get('error')):
+                    if isinstance(valor, str) and re.fullmatch(r'[A-Za-z0-9_]{1,80}', valor):
+                        codigos.append(valor)
+        except ValueError:
+            pass
+        if resposta.status_code == 404 and vazio_quando is not None and vazio_quando in codigos:
+            return {'results': []}
+        detalhe = f' Código: {", ".join(codigos)}.' if codigos else ''
+        dica = ' Confira credenciais e compatibilidade da API.'
+        if resposta.status_code == 403 and caminho in ('postos', 'overpag_webhooks') and metodo == 'POST':
+            dica = (' Inserção recusada pelo Supabase. Execute migrations/003_provisionamento.sql '
+                    'no SQL Editor do mesmo projeto e use uma chave secreta/service_role.')
+        raise RuntimeError(f'{client.base_url.host}: {metodo} {caminho}: '
+                           f'HTTP {resposta.status_code}.{detalhe}{dica}')
     return resposta.json() if resposta.content else None
 
 
@@ -59,11 +85,71 @@ def garantir(banco, tabela, chave, valor, dados):
     chamar(banco, 'POST', tabela, json=dados)
 
 
+def validar_loja(dados):
+    if not isinstance(dados, dict) or not isinstance(dados.get('location'), dict):
+        raise ValueError('Dados da loja precisam conter location com o endereço real.')
+    if not isinstance(dados.get('name'), str) or not dados['name'].strip():
+        raise ValueError('Informe o nome da loja.')
+    if not isinstance(dados.get('external_id'), str) or not re.fullmatch(r'[A-Za-z0-9]{1,60}', dados['external_id']):
+        raise ValueError('external_id da loja: de 1 a 60 letras/números.')
+    local = dados['location']
+    for campo in ('street_number', 'street_name', 'city_name', 'state_name'):
+        if not isinstance(local.get(campo), str) or not local[campo].strip():
+            raise ValueError(f'Informe location.{campo} como texto.')
+    for campo, limite in (('latitude', 90), ('longitude', 180)):
+        valor = local.get(campo)
+        if isinstance(valor, bool) or not isinstance(valor, (float, int)) or not -limite <= valor <= limite:
+            raise ValueError(f'Informe location.{campo} como coordenada numérica válida.')
+
+
+def criar_ou_buscar_loja(mp, coletor, dados):
+    caminho = f'/users/{coletor}/stores'
+    resposta = chamar(mp, 'GET', caminho+'/search',
+                      params={'external_id': dados['external_id']},
+                      vazio_quando='store_not_found')
+    lojas = [x for x in resposta.get('results', []) if x.get('external_id') == dados['external_id']]
+    if len(lojas) > 1:
+        raise ValueError('Mais de uma loja com o mesmo external_id; revise no Mercado Pago.')
+    if lojas:
+        loja = lojas[0]
+        if (loja.get('name') != dados['name'] or any(
+                loja.get('location', {}).get(campo) != dados['location'][campo]
+                for campo in ('latitude', 'longitude'))):
+            raise ValueError('Loja existente diverge do nome/localização informados; não foi alterada.')
+        return loja
+    return chamar(mp, 'POST', caminho, json=dados)
+
+
+def exportar_arquivos(pasta, estado, ca):
+    """Recupera os arquivos locais sem chamadas ao MP ou ao banco."""
+    caixa = estado['caixa']
+    qr = caixa.get('qr') or {}
+    qr_response = caixa.get('qr_response') or {}
+    codigo = caixa.get('qr_code') or qr_response.get('qr_code') or qr.get('code') or qr.get('qr_code')
+    if not isinstance(codigo, str) or not codigo.strip():
+        raise RuntimeError('Caixa criado, mas a resposta não trouxe qr_code. '
+                           'Estado preservado em segredos.json; não recrie o caixa.')
+    config = estado['config']
+    webhook = f"{config['api']}/webhook/{config['cliente']}/{estado['token_webhook']}"
+    imagem = qrcode.make(codigo, image_factory=qrcode.image.svg.SvgPathImage)
+    salvar(pasta/'qrcode.svg', imagem.to_string().decode())
+    salvar(pasta/'webhook.txt', webhook+'\n')
+    cabecalho = ('#pragma once\n' + '\n'.join(
+        f'constexpr char {campo}[] = {json.dumps(valor)};' for campo, valor in (
+            ('OVERPAG_API', config['api']), ('OVERPAG_MAQUINA', config['maquina']),
+            ('OVERPAG_TOKEN', estado['token_maquina']),
+            ('OVERPAG_PORTAL_PASSWORD', estado['senha_portal']))) +
+        '\nconstexpr char OVERPAG_CA[] = R"PEM(\n'+ca.strip()+'\n)PEM";\n')
+    salvar(pasta/'overpag_config.h', cabecalho)
+
+
 def argumentos():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--maquina', required=True, help='ID único, letras/números, até 40 caracteres')
     p.add_argument('--cliente', required=True, help='Mesmo id_cliente usado no webhook')
-    p.add_argument('--loja', required=True, help='ID numérico da loja já criada no Mercado Pago')
+    loja = p.add_mutually_exclusive_group(required=True)
+    loja.add_argument('--loja', help='ID numérico da loja já criada no Mercado Pago')
+    loja.add_argument('--dados-loja', type=Path, help='JSON com nome, external_id e endereço para criar/reutilizar loja')
     p.add_argument('--nome', default='Calibrador')
     p.add_argument('--preco', default='2.00')
     p.add_argument('--segundos', type=int, default=240)
@@ -79,8 +165,12 @@ def argumentos():
 def executar(a):
     if not re.fullmatch(r'[A-Za-z0-9]{1,40}', a.maquina):
         raise ValueError('Use somente letras/números no ID da máquina (até 40).')
-    if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', a.cliente) or not a.loja.isdecimal():
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', a.cliente) or (a.loja is not None and not a.loja.isdecimal()):
         raise ValueError('Cliente ou ID da loja inválido.')
+    dados_loja = None
+    if not a.loja:
+        dados_loja = json.loads(a.dados_loja.read_text())
+        validar_loja(dados_loja)
     preco = Decimal(a.preco.replace(',', '.'))
     if not preco.is_finite() or not 0 < preco < Decimal('10000000000') or preco.as_tuple().exponent < -2:
         raise ValueError('Preço positivo, com até duas casas decimais.')
@@ -107,6 +197,8 @@ def executar(a):
     identidade = dict(maquina=a.maquina, cliente=a.cliente, loja=a.loja,
                       preco=str(preco), segundos=a.segundos, api=a.api.rstrip('/'),
                       servico=a.servico, nome=a.nome, rearme=a.rearme)
+    if dados_loja is not None:
+        identidade['dados_loja'] = dados_loja
     if estado_path.exists():
         estado = json.loads(estado_path.read_text())
         if estado['config'] != identidade:
@@ -146,9 +238,16 @@ def executar(a):
         garantir(banco, 'overpag_maquinas', 'id_maquina', a.maquina,
                  {'id_maquina': a.maquina, 'token_sha256': sha(estado['token_maquina']),
                   'habilitada': True, 'rearmar_pix': a.rearme})
-        loja = chamar(mp, 'GET', f'/stores/{quote(a.loja, safe="")}')
-        if str(loja.get('user_id')) != coletor:
-            raise ValueError('A loja não pertence à conta informada.')
+        if dados_loja is not None:
+            if 'loja_criada' not in estado:
+                estado['loja_criada'] = criar_ou_buscar_loja(mp, coletor, dados_loja)
+                salvar(estado_path, json.dumps(estado, indent=2))
+            loja_id = str(estado['loja_criada']['id'])
+        else:
+            loja = chamar(mp, 'GET', f'/stores/{quote(a.loja, safe="")}')
+            if str(loja.get('user_id')) != coletor:
+                raise ValueError('A loja não pertence à conta informada.')
+            loja_id = a.loja
         if 'caixa' not in estado:
             encontrados = chamar(mp, 'GET', '/pos', params={'external_id': a.maquina})
             caixas = [x for x in encontrados.get('results', []) if x.get('external_id') == a.maquina]
@@ -157,7 +256,7 @@ def executar(a):
                 raise ValueError('Caixa já existe no Mercado Pago. Não foi alterado. '
                                  'Use outro ID para um caixa novo.')
             estado['caixa'] = chamar(mp, 'POST', '/pos', json={
-                'name': a.nome, 'fixed_amount': True, 'store_id': int(a.loja),
+                'name': a.nome, 'fixed_amount': True, 'store_id': int(loja_id),
                 'external_id': a.maquina}, headers={'X-Idempotency-Key': estado['pedido']})
             salvar(estado_path, json.dumps(estado, indent=2))
         webhook = f"{a.api.rstrip('/')}/webhook/{a.cliente}/{estado['token_webhook']}"
@@ -172,22 +271,9 @@ def executar(a):
                                     'unit_measure': 'unit', 'total_amount': valor}]})
             estado['pedido_criado'] = True
             salvar(estado_path, json.dumps(estado, indent=2))
-        qr = estado['caixa'].get('qr', {})
-        codigo = qr.get('code') or qr.get('qr_code')
-        if not codigo:
-            raise RuntimeError('Caixa criado, mas a resposta não trouxe qr.code. '
-                               'Consulte o caixa no painel; estado preservado em segredos.json.')
-        imagem = qrcode.make(codigo, image_factory=qrcode.image.svg.SvgPathImage)
-        salvar(pasta/'qrcode.svg', imagem.to_string().decode())
-        salvar(pasta/'webhook.txt', webhook+'\n')
-        config = ('#pragma once\n' + '\n'.join(
-            f'constexpr char {campo}[] = {json.dumps(valor)};' for campo, valor in (
-                ('OVERPAG_API', a.api.rstrip('/')), ('OVERPAG_MAQUINA', a.maquina),
-                ('OVERPAG_TOKEN', estado['token_maquina']),
-                ('OVERPAG_PORTAL_PASSWORD', estado['senha_portal']))) +
-            '\nconstexpr char OVERPAG_CA[] = R"PEM(\n'+ca+'\n)PEM";\n')
-        salvar(pasta/'overpag_config.h', config)
+        exportar_arquivos(pasta, estado, ca)
     print(f'Cadastro e pedido criados. Arquivos privados: {pasta.resolve()}')
+    print(f'Loja Mercado Pago: {loja_id}')
     print('Copie overpag_config.h para a pasta do sketch e grave o ESP32.')
     print('Configure notificações payment no painel MP usando webhook.txt.')
     print('Valide /readyz e o polling da máquina antes de receber pagamentos.')
