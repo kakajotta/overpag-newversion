@@ -252,12 +252,16 @@ def executar(a):
     if not chave or chave.startswith('sb_publishable_'):
         raise ValueError('SUPABASE_KEY precisa ser secreta/service_role.')
     mp_token = os.environ.get('MP_ACCESS_TOKEN')
-    if not mp_token and getattr(a, 'retomar', None):
+    if not mp_token:
         headers_token = {'apikey': chave}
         if not chave.startswith('sb_secret_'):
             headers_token['Authorization'] = 'Bearer '+chave
         with httpx.Client(base_url=os.environ['SUPABASE_URL'].rstrip('/')+'/rest/v1/', headers=headers_token, timeout=30) as b:
-            linhas = chamar(b, 'GET', 'postos', params={'id_posto':'eq.'+a.maquina, 'id_cliente':'eq.'+a.cliente, 'select':'access_token'})
+            filtros = {'id_cliente':'eq.'+a.cliente, 'select':'access_token',
+                       'access_token':'not.is.null', 'limit':1}
+            if getattr(a, 'retomar', None):
+                filtros['id_posto'] = 'eq.'+a.maquina
+            linhas = chamar(b, 'GET', 'postos', params=filtros)
             mp_token = linhas[0].get('access_token') if linhas else None
     mp_token = mp_token or getpass('Access token do Mercado Pago: ')
     if not mp_token:
