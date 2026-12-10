@@ -75,6 +75,31 @@ static void gerarUuid(char (&saida)[37]) {
       bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]);
 }
 
+class CorpoPolling : public Stream {
+ public:
+  static constexpr size_t limite = 1024;
+
+  size_t write(uint8_t byte) override { return write(&byte, 1); }
+
+  size_t write(const uint8_t* dados, size_t tamanho) override {
+    if (tamanho > limite - usado) return 0;
+    memcpy(bytes + usado, dados, tamanho);
+    usado += tamanho;
+    return tamanho;
+  }
+
+  const char* dados() const { return bytes; }
+  size_t tamanho() const { return usado; }
+
+  int available() override { return 0; }
+  int read() override { return -1; }
+  int peek() override { return -1; }
+
+ private:
+  char bytes[limite];
+  size_t usado = 0;
+};
+
 class Rede {
  public:
   void executar() {
@@ -328,6 +353,7 @@ class Rede {
     switch (entrega.fase) {
       case Fase::Preparado: {
         int codigo = enviarJson(caminho + "/reserva", "PUT", dados);
+        Serial.printf("API reserva: HTTP=%d\n", codigo);
         if (codigo == 409) return apagarEntrega();
         if (codigo != 204 || !gravarFase(Fase::Despachado)) return false;
         aguardandoRele = xQueueSend(comandos, &entrega.comando, 0) == pdTRUE;
@@ -353,16 +379,32 @@ class Rede {
       int codigoTls = tls.lastError(erroTls, sizeof(erroTls));
       Serial.printf("API TLS: codigo=%d detalhe=%s\n", codigoTls, erroTls);
     }
-    if (codigo != 200 || http.getSize() <= 0 || http.getSize() > 1024) {
+    const int tamanhoAnunciado = http.getSize();
+    if (codigo != 200 || tamanhoAnunciado == 0 ||
+        tamanhoAnunciado > static_cast<int>(CorpoPolling::limite)) {
       tls.stop();
       http.end();
       return false;
     }
 
-    StaticJsonDocument<512> dados;
-    bool valido = !deserializeJson(dados, http.getString());
+    // O proxy pode enviar Transfer-Encoding: chunked, sem Content-Length.
+    // HTTPClient remove o enquadramento dos blocos antes de escrever no buffer.
+    CorpoPolling corpo;
+    const int lidos = http.writeToStream(&corpo);
+    if (lidos <= 0 || static_cast<size_t>(lidos) != corpo.tamanho()) {
+      Serial.printf("API polling: falha ao ler corpo (%d)\n", lidos);
+      tls.stop();
+      http.end();
+      return false;
+    }
     http.end();
-    if (!valido) return false;
+
+    StaticJsonDocument<512> dados;
+    const auto erro = deserializeJson(dados, corpo.dados(), corpo.tamanho());
+    if (erro) {
+      Serial.printf("API polling: JSON inválido (%s)\n", erro.c_str());
+      return false;
+    }
 
     Configuracao configuracao{};
     configuracao.preco = dados["preco_pix"].as<float>();
@@ -382,7 +424,11 @@ class Rede {
     memcpy(entrega.comando.id, id, sizeof(entrega.comando.id));
     entrega.comando.segundos = duracao;
     gerarUuid(entrega.execucao);
-    if (gravarFase(Fase::Preparado)) return true;
+    if (gravarFase(Fase::Preparado)) {
+      Serial.println("API polling: comando pronto para reserva");
+      return true;
+    }
+    Serial.println("API polling: falha ao gravar comando na NVS");
     entrega = anterior;
     return false;
   }

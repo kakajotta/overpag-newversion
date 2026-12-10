@@ -8,7 +8,7 @@
 #include "PulsoMoeda.h"
 #include "RedeOverPag.h"
 
-const char* VERSAO_SOFTWARE = "v2-wifi";
+const char* VERSAO_SOFTWARE = "v2-pix";
 
 // ============================================================================
 // CONFIGURAÇÕES DE PINOS

@@ -15,6 +15,9 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
         self.chamadas = []
         self.status_mp = 200
         self.metodo_mp = "pix"
+        self.referencia_mp = "caixa_b_2026"
+        self.id_rearme = uuid4()
+        self.filtros_posto = {}
         self.retorno_poll = {"status": "pendente"}
         self.reservado = True
         self.id_comando = uuid4()
@@ -31,6 +34,14 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
                 fornecido = request.url.params.get("token_sha256")
                 contas = [{"id_cliente": "posto"}] if fornecido == f"eq.{esperado}" else []
                 return httpx.Response(200, json=contas)
+            if request.url.path == "/rest/v1/overpag_rearmes":
+                filtros = request.url.params
+                tarefas = [{
+                    "id": str(self.id_rearme), "id_cliente": "posto_rearmado", "id_maquina": "caixa_b",
+                }] if filtros.get("id") == f"eq.{self.id_rearme}" else []
+                return httpx.Response(200, json=tarefas)
+            if request.url.path == "/rest/v1/postos":
+                self.filtros_posto = dict(request.url.params)
             respostas = {
                 "/rest/v1/postos": [{"access_token": "credencial-ficticia", "id_cliente": "posto"}],
                 "/rest/v1/overpag_maquinas": [{"id_maquina": "caixa_a"}],
@@ -54,7 +65,7 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.headers["Authorization"], "Bearer credencial-ficticia")
             return httpx.Response(self.status_mp, json={
                 "id": 123, "status": "approved", "payment_method_id": self.metodo_mp,
-                "currency_id": "BRL", "external_reference": "caixa_b_2026", "transaction_amount": "2.00",
+                "currency_id": "BRL", "external_reference": self.referencia_mp, "transaction_amount": "2.00",
             })
 
         clientes = (
@@ -87,6 +98,28 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
 
             certo = await self.client.post(f"/webhook/posto/{self.token_webhook}?id=123")
             self.assertEqual(certo.json(), {"status": "registrado"})
+
+    async def test_webhook_rearmado_usa_cliente_e_caixa_do_pedido(self):
+        self.referencia_mp = f"caixa_b_rearme_{self.id_rearme}"
+        url = f"/webhooks/mercado-pago/rearme/{self.id_rearme}"
+        with patch.dict(os.environ, {"OVERPAG_REQUIRE_TOKEN_WEBHOOK": "1"}):
+            resposta = await self.client.post(url + "?id=123&topic=payment")
+        self.assertEqual(resposta.json(), {"status": "registrado"})
+        self.assertEqual(self.filtros_posto["id_posto"], "eq.caixa_b")
+        self.assertEqual(self.filtros_posto["id_cliente"], "eq.posto_rearmado")
+        self.assertEqual(self.chamadas[-1], ("/rest/v1/rpc/overpag_receber_pix", {
+            "p_cliente": "posto_rearmado", "p_referencia": "caixa_b", "p_pix": 123, "p_valor": "2.00",
+        }))
+
+    async def test_webhook_rearmado_ignora_pagamento_com_outra_referencia(self):
+        resposta = await self.client.post(f"/webhooks/mercado-pago/rearme/{self.id_rearme}?id=123")
+        self.assertEqual(resposta.json(), {"status": "ignorado"})
+        self.assertEqual(self.chamadas[-1][0], "/v1/payments/123")
+
+    async def test_webhook_rearmado_desconhecido_nao_consulta_pagamento(self):
+        resposta = await self.client.post(f"/webhooks/mercado-pago/rearme/{uuid4()}?id=123")
+        self.assertEqual(resposta.status_code, 404)
+        self.assertEqual(self.chamadas, [("/rest/v1/overpag_rearmes", None)])
 
     async def test_readyz_verifica_o_banco(self):
         self.assertEqual((await self.client.get("/readyz")).json(), {"status": "ok"})

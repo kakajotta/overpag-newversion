@@ -180,7 +180,22 @@ async def receber_webhook(id_conta_principal: str, token_webhook: str, request: 
     return await processar_webhook(id_conta_principal, request)
 
 
-async def processar_webhook(id_conta_principal: str, request: Request):
+def referencia_rearme(id_maquina: str, id_rearme: str) -> str:
+    return f"{id_maquina}_rearme_{id_rearme}"
+
+
+@app.post("/webhooks/mercado-pago/rearme/{id_rearme}")
+async def receber_webhook_rearme(id_rearme: UUID, request: Request):
+    rearmes = await request.app.state.banco.linhas(
+        "overpag_rearmes", "id,id_cliente,id_maquina", id=str(id_rearme),
+    )
+    if not rearmes:
+        raise HTTPException(404, "Rearme desconhecido")
+    rearme = rearmes[0]
+    return await processar_webhook(rearme["id_cliente"], request, rearme=rearme)
+
+
+async def processar_webhook(id_conta_principal: str, request: Request, *, rearme: dict | None = None):
     banco = request.app.state.banco
     try:
         dados = await request.json()
@@ -201,7 +216,10 @@ async def processar_webhook(id_conta_principal: str, request: Request):
     if not re.fullmatch(r"[1-9][0-9]{0,18}", str(id_pagamento)):
         raise HTTPException(400, "Identificador de pagamento inválido")
 
-    contas = await banco.linhas("postos", "access_token", id_cliente=id_conta_principal)
+    filtros = {"id_cliente": id_conta_principal}
+    if rearme is not None:
+        filtros["id_posto"] = rearme["id_maquina"]
+    contas = await banco.linhas("postos", "access_token", **filtros)
     if not contas or not contas[0]["access_token"]:
         raise HTTPException(404, "Conta desconhecida")
 
@@ -223,8 +241,16 @@ async def processar_webhook(id_conta_principal: str, request: Request):
     ):
         return {"status": "ignorado"}
 
+    referencia = pagamento.external_reference
+    if rearme is not None:
+        maquina = rearme["id_maquina"]
+        if referencia != referencia_rearme(maquina, rearme["id"]):
+            return {"status": "ignorado"}
+        # O rearme já identifica o caixa exato, sem depender da busca por prefixo.
+        referencia = maquina
+
     estado = await banco.rpc(
-        "receber_pix", p_cliente=id_conta_principal, p_referencia=pagamento.external_reference,
+        "receber_pix", p_cliente=id_conta_principal, p_referencia=referencia,
         p_pix=pagamento.id, p_valor=str(pagamento.transaction_amount),
     )
     return {"status": estado}

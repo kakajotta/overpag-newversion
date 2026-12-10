@@ -54,6 +54,12 @@ Se preferir um Background Worker separado, execute `python -m backend.rearmar_pi
 com as mesmas variáveis do Supabase e defina `OVERPAG_RUN_REARME=0` na API.
 Valide o rearme com o Mercado Pago antes de ativar `rearmar_pix` na máquina.
 
+O worker informa uma URL de notificação própria no pedido de cada rearme. No serviço
+web do Render, essa URL é montada a partir de `RENDER_EXTERNAL_URL`. Para worker
+separado ou domínio próprio, defina `OVERPAG_PUBLIC_URL` com a URL HTTPS da API,
+sem caminho. A notificação só vira liberação se o Mercado Pago confirmar um PIX
+aprovado com a referência exata do pedido rearmado.
+
 ## Cadastrar uma máquina de bancada
 
 1. Cadastre uma linha em `postos` com o `id_posto` correspondente ao `external_id` do caixa, o `id_cliente` da conta, o tipo de serviço, o preço e a duração. Se for testar PIX, configure o access token da conta no campo `access_token` pelo painel do Supabase. Use um caixa de teste separado dos caixas em campo.
