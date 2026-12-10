@@ -7,3 +7,6 @@ __pycache__/
 
 V5_1_6/overpag_config.h
 V5_1_6/build/
+firmware/V5_1_6/overpag_config.h
+firmware/V5_1_6/build/
+provisionados/

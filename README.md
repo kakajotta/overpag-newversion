@@ -1,5 +1,28 @@
 # OverPag
 
+## Estrutura do projeto
+
+```text
+backend/              API FastAPI, simulador e worker de rearme
+firmware/V5_1_6/      Sketch Arduino e configuração local do ESP32
+scripts/              Cadastro de máquinas e geração de QR Code
+migrations/           SQL do Supabase, na ordem numérica
+tests/                Testes da API, provisionamento, banco e pulsos
+docs/                 Guias de publicação e configuração
+provisionados/        Arquivos privados gerados localmente (fora do Git)
+main.py               Compatibilidade com o comando antigo do Render
+render.yaml           Configuração de publicação no Render
+```
+
+Execute os comandos Python na raiz do projeto. A API usa `backend.main:app`;
+o comando anterior `main:app` continua funcionando no serviço já configurado.
+O worker usa `python -m backend.rearmar_pix`, o simulador usa
+`uvicorn backend.simulador:app` e o provisionamento usa
+`python -m scripts.provisionar_maquina --help`.
+
+Para cadastrar uma máquina, criar o caixa/primeiro pedido no Mercado Pago e gerar
+o QR Code e a configuração do ESP32, veja [o script de provisionamento](docs/provisionamento.md).
+
 Use uma API, um projeto Supabase, caixas e terminais de homologação dedicados. Configure o webhook em uma conta de teste do Mercado Pago. Na versão paralela, execute o worker de rearme só com credenciais de caixas de teste. Um rearme atualiza o pedido ativo do caixa no Mercado Pago.
 
 ## Produção
@@ -14,19 +37,19 @@ O [guia de publicação](docs/producao.md) cobre as duas contas GitHub, o Supaba
 
 ```sh
 python -m pip install -r requirements.txt
-uvicorn main:app --host 0.0.0.0 --port "${PORT:-8000}" --workers 1
+uvicorn backend.main:app --host 0.0.0.0 --port "${PORT:-8000}" --workers 1
 ```
 
-Se houver caixa de teste com rearme habilitado, suba `python rearmar_pix.py` como processo separado. O worker usa a modalidade legada de QR híbrido já usada pelo projeto. Uma tentativa que perde a resposta repete a mesma referência. Valide o comportamento do gateway com a conta de teste. Tarefas pendentes e falhas ficam em `overpag_rearmes`. O webhook de pagamento usa o token daquela conta para verificar o PIX na API do Mercado Pago. Com `OVERPAG_REQUIRE_TOKEN_WEBHOOK=1`, a URL usa uma credencial por conta. Veja [o cadastro do webhook](docs/producao.md#cadastrar-uma-máquina-de-bancada).
+Se houver caixa de teste com rearme habilitado, suba `python -m backend.rearmar_pix` como processo separado. O worker usa a modalidade legada de QR híbrido já usada pelo projeto. Uma tentativa que perde a resposta repete a mesma referência. Valide o comportamento do gateway com a conta de teste. Tarefas pendentes e falhas ficam em `overpag_rearmes`. O webhook de pagamento usa o token daquela conta para verificar o PIX na API do Mercado Pago. Com `OVERPAG_REQUIRE_TOKEN_WEBHOOK=1`, a URL usa uma credencial por conta. Veja [o cadastro do webhook](docs/producao.md#cadastrar-uma-máquina-de-bancada).
 
 ## Terminal de homologação
 
-Copie [o arquivo de exemplo](V5_1_6/overpag_config.example.h) para `V5_1_6/overpag_config.h` e preencha URL HTTPS, caixa, token, certificado CA em PEM e senha exclusiva do portal Wi-Fi. Se a placa não tiver uma rede salva, ela abre a rede **OverPag** automaticamente. Para reabrir o portal, segure BOOT por quatro segundos com o terminal ocioso. Conecte-se ao ponto de acesso e use o endereço exibido no Monitor Serial a 115200 baud. O sketch sem senha de portal (8 a 63 bytes) sobe no modo local.
+Copie [o arquivo de exemplo](firmware/V5_1_6/overpag_config.example.h) para `firmware/V5_1_6/overpag_config.h` e preencha URL HTTPS, caixa, token, certificado CA em PEM e senha exclusiva do portal Wi-Fi. Se a placa não tiver uma rede salva, ela abre a rede **OverPag** automaticamente. Para reabrir o portal, segure BOOT por quatro segundos com o terminal ocioso. Conecte-se ao ponto de acesso e use o endereço exibido no Monitor Serial a 115200 baud. A compilação exige uma senha de portal com 8 a 63 bytes.
 
 A placa de referência é a DOIT ESP32 DEVKIT V1 com Arduino-ESP32 3.3.7 e as bibliotecas ArduinoJson, LiquidCrystal I2C, WiFiManager e Adafruit NeoPixel. Para compilar no Arduino CLI com essas dependências instaladas:
 
 ```sh
-arduino-cli compile --fqbn esp32:esp32:esp32doit-devkit-v1 V5_1_6
+arduino-cli compile --fqbn esp32:esp32:esp32doit-devkit-v1 firmware/V5_1_6
 ```
 
 A API retorna `id_pix` como texto e um `command_id` persistente. Só a tentativa que reserva o comando pode executá-lo. Depois de desligar o relé o ESP32 confirma `concluido`. Se reiniciar após despachar a autorização sem um resultado persistido, o ESP32 reporta `incerto` e não repete o acionamento. Um comando reservado cujo terminal perdeu a NVS requer reconciliação. Examine os comandos em `overpag_comandos` antes de decidir sobre nova prestação do serviço ou estorno.
@@ -73,7 +96,7 @@ openssl x509 -req -days 30 -in "$tls_overpag/servidor.csr" -CA "$tls_overpag/ca.
 
 printf 'API: https://%s:8443\nCA pública: %s/ca.crt\nToken de bancada: %s\n' \
   "$ip_overpag" "$tls_overpag" "$OVERPAG_SIM_TOKEN"
-python -m uvicorn simulador:app --host "$ip_overpag" --port 8443 --workers 1 \
+python -m uvicorn backend.simulador:app --host "$ip_overpag" --port 8443 --workers 1 \
   --ssl-certfile "$tls_overpag/servidor.crt" --ssl-keyfile "$tls_overpag/servidor.key" &
 pid_sim_overpag=$!
 ```
@@ -95,4 +118,4 @@ A saída esperada é `concluido` depois que o ESP32 confirma o ciclo. Encerre o 
 
 ### No Render
 
-Use um serviço novo conectado apenas ao repositório de teste. Para usar uma segunda conta GitHub enquanto a conta Render atual continua vinculada ao GitHub de produção, crie outra conta Render de homologação e autorize nela só o repositório de teste. Configure as três variáveis `OVERPAG_SIM_*` acima e o health check `/healthz`. O Build Command é `pip install -r requirements.txt` e o Start Command é `uvicorn simulador:app --host 0.0.0.0 --port $PORT --workers 1`. Use a URL HTTPS do serviço no ESP32 e a CA pública correspondente ao certificado apresentado pelo serviço.
+Use um serviço novo conectado apenas ao repositório de teste. Para usar uma segunda conta GitHub enquanto a conta Render atual continua vinculada ao GitHub de produção, crie outra conta Render de homologação e autorize nela só o repositório de teste. Configure as três variáveis `OVERPAG_SIM_*` acima e o health check `/healthz`. O Build Command é `pip install -r requirements.txt` e o Start Command é `uvicorn backend.simulador:app --host 0.0.0.0 --port $PORT --workers 1`. Use a URL HTTPS do serviço no ESP32 e a CA pública correspondente ao certificado apresentado pelo serviço.

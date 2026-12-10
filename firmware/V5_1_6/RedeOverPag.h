@@ -9,15 +9,11 @@
 #include <esp_random.h>
 #include <time.h>
 
-#if __has_include("overpag_config.h")
 #include "overpag_config.h"
-#else
-constexpr char OVERPAG_API[] = "";
-constexpr char OVERPAG_MAQUINA[] = "";
-constexpr char OVERPAG_TOKEN[] = "";
-constexpr char OVERPAG_CA[] = "";
-constexpr char OVERPAG_PORTAL_PASSWORD[] = "";
-#endif
+
+static_assert(sizeof(OVERPAG_PORTAL_PASSWORD) >= 9 &&
+              sizeof(OVERPAG_PORTAL_PASSWORD) <= 64,
+              "Configure OVERPAG_PORTAL_PASSWORD com 8 a 63 bytes em overpag_config.h");
 
 namespace RedeOverPag {
 
@@ -119,9 +115,17 @@ class Rede {
     uint32_t proximaMoeda = inicio;
     uint32_t proximaTentativaWifi = inicio + 30000;
     uint32_t ultimoDiagnostico = inicio;
+    uint32_t ultimoDiagnosticoRede = inicio - 15000U;
 
     for (;;) {
       const bool portalAtivo = gerenciarWifi(proximaTentativaWifi);
+      if (millis() - ultimoDiagnosticoRede >= 15000U) {
+        ultimoDiagnosticoRede = millis();
+        Serial.printf("Rede: wifi=%d ip=%s hora_ok=%d config_ok=%d portal=%d nvs=%d entrega_ok=%d aguardando_rele=%d\n",
+            static_cast<int>(WiFi.status()), WiFi.localIP().toString().c_str(),
+            time(nullptr) >= 1700000000, digitalConfigurado(), portalAtivo,
+            nvsAberta, memoriaEntregaValida, aguardandoRele);
+      }
       if (millis() - ultimoDiagnostico >= 60000) {
         ultimoDiagnostico = millis();
         Serial.printf("Heap livre=%u minimo=%u maior_bloco=%u fila_moedas=%u\n",
@@ -342,6 +346,13 @@ class Rede {
   bool consultar() {
     if (!iniciarHttp(String("/verificar_pagamento/") + OVERPAG_MAQUINA)) return false;
     int codigo = http.GET();
+    Serial.printf("API polling: HTTP=%d tamanho=%d\n", codigo, http.getSize());
+    if (codigo < 0) {
+      Serial.printf("API polling: %s\n", HTTPClient::errorToString(codigo).c_str());
+      char erroTls[256] = {};
+      int codigoTls = tls.lastError(erroTls, sizeof(erroTls));
+      Serial.printf("API TLS: codigo=%d detalhe=%s\n", codigoTls, erroTls);
+    }
     if (codigo != 200 || http.getSize() <= 0 || http.getSize() > 1024) {
       tls.stop();
       http.end();

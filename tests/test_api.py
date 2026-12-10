@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import httpx
 
-from main import app, clientes_http
+from backend.main import app, clientes_http
 
 
 class ApiTest(unittest.IsolatedAsyncioTestCase):
@@ -61,7 +61,7 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
             httpx.AsyncClient(base_url="https://banco.test/rest/v1/", transport=httpx.MockTransport(banco)),
             httpx.AsyncClient(base_url="https://mp.test/", transport=httpx.MockTransport(mercado_pago)),
         )
-        self.enterContext(patch("main.clientes_http", return_value=clientes))
+        self.enterContext(patch("backend.main.clientes_http", return_value=clientes))
         await self.enterAsyncContext(app.router.lifespan_context(app))
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
             base_url="http://overpag.test", transport=httpx.ASGITransport(app=app),

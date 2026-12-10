@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import httpx
 
-from main import Banco, clientes_http
+from backend.main import Banco, clientes_http
 
 logger = logging.getLogger(__name__)
 

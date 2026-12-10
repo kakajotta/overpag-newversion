@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Header, HTTPException, Query, Response
 
-from main import ConfirmacaoPayload, MoedaPayload, ReservaPayload
+from backend.main import ConfirmacaoPayload, MoedaPayload, ReservaPayload
 
 
 @dataclass

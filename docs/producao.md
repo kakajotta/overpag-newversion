@@ -1,6 +1,6 @@
 # Publicação do OverPag
 
-A ordem de publicação é GitHub privado, Supabase novo, API no Render e teste com um ESP32 de bancada. O serviço Render sobe `main:app`. O simulador continua disponível como `simulador:app`.
+A ordem de publicação é GitHub privado, Supabase novo, API no Render e teste com um ESP32 de bancada. O serviço Render sobe `backend.main:app`. O simulador continua disponível como `backend.simulador:app`.
 
 ## Duas contas GitHub no mesmo computador
 
@@ -49,7 +49,7 @@ Na conta nova do Render, conecte as credenciais Git da nova conta GitHub e autor
 
 Informe as duas variáveis do Supabase no formulário do Blueprint. Após o deploy, consulte `GET /healthz` para confirmar que a API está no ar e `GET /readyz` para confirmar que o acesso ao Supabase novo funciona.
 
-O rearme do QR híbrido legado é opcional. Para um caixa que depende dele, crie um **Background Worker** separado com `python rearmar_pix.py` e as mesmas variáveis do Supabase. Valide o rearme com o Mercado Pago antes de ativar `rearmar_pix` na máquina. O Blueprint cria só o serviço web.
+O rearme do QR híbrido legado é opcional. Para um caixa que depende dele, crie um **Background Worker** separado com `python -m backend.rearmar_pix` e as mesmas variáveis do Supabase. Valide o rearme com o Mercado Pago antes de ativar `rearmar_pix` na máquina. O Blueprint cria só o serviço web.
 
 ## Cadastrar uma máquina de bancada
 
@@ -63,7 +63,7 @@ printf '%s' "$token_overpag" | sha256sum
 ```
 
 3. Gere um **segundo token**, independente, para cada conta Mercado Pago. Cadastre o SHA-256 em `overpag_webhooks.token_sha256`, com o mesmo `id_cliente` usado em `postos`. Configure a URL de notificação da conta como `https://SEU-SERVICO.onrender.com/webhook/ID_CLIENTE/TOKEN_ORIGINAL_DO_WEBHOOK`. A URL completa é uma credencial. Restrinja quem consegue vê-la e rotacione o token caso ela seja compartilhada. A API usa esse token para autorizar o caminho e consulta o pagamento com a credencial do cliente no Mercado Pago.
-4. No [arquivo de configuração do ESP32](../V5_1_6/overpag_config.example.h), informe a nova URL HTTPS, o ID da máquina, o token original do terminal, a CA pública em PEM da cadeia HTTPS e a senha do portal Wi-Fi. Use um arquivo local `overpag_config.h` junto ao sketch.
+4. No [arquivo de configuração do ESP32](../firmware/V5_1_6/overpag_config.example.h), informe a nova URL HTTPS, o ID da máquina, o token original do terminal, a CA pública em PEM da cadeia HTTPS e a senha do portal Wi-Fi. Use um arquivo local `overpag_config.h` junto ao sketch.
 
 ## Validar antes de migrar caixas em campo
 

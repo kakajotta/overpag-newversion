@@ -1,6 +1,6 @@
 #include <cassert>
 
-#include "../V5_1_6/PulsoMoeda.h"
+#include "../firmware/V5_1_6/PulsoMoeda.h"
 
 int main() {
   using Resultado = PulsoMoeda::Resultado;

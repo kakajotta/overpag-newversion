@@ -3,7 +3,7 @@ services:
     name: overpag-api
     runtime: python
     buildCommand: python -m pip install -r requirements.txt
-    startCommand: python -m uvicorn main:app --host 0.0.0.0 --port "$PORT" --workers 1 --no-access-log
+    startCommand: python -m uvicorn backend.main:app --host 0.0.0.0 --port "$PORT" --workers 1 --no-access-log
     healthCheckPath: /readyz
     autoDeployTrigger: 'off'
     envVars:

@@ -1,0 +1,69 @@
+# Cadastrar uma máquina
+
+`scripts/provisionar_maquina.py` cria um caixa dentro de uma **loja Mercado Pago já existente**,
+registra a máquina e o webhook no Supabase e cria o primeiro pedido de QR híbrido.
+O ID da loja não é o ID do cliente nem o ID da conta: consulte suas lojas no Mercado Pago.
+O script usa o mesmo fluxo **legado** de `backend/rearmar_pix.py`. O Mercado Pago marcou esses
+endpoints para descontinuação; não é uma implementação da nova Orders API.
+Se sua conta só aceitar Orders, será necessário migrar também o webhook e o worker.
+
+## Preparação
+
+1. Execute `migrations/003_provisionamento.sql` no SQL Editor, depois das três migrações iniciais.
+2. Instale `python -m pip install -r requirements-provisionamento.txt` no computador.
+3. Configure `SUPABASE_URL` e `SUPABASE_KEY` no `.env` local (chave secreta do projeto).
+   As variáveis do Render não são automaticamente disponíveis no computador.
+4. Tenha o certificado raiz PEM da API. Para o domínio atual, foi verificada a
+   GTS Root R4; em Linux ela pode estar em `/etc/ssl/certs/GTS_Root_R4.pem`.
+5. Tenha o access token do vendedor. O programa pede o token sem exibir a digitação,
+   ou usa `MP_ACCESS_TOKEN` do ambiente. Escolha conscientemente a conta de teste.
+
+Exemplo de primeiro cadastro:
+
+```sh
+python -m scripts.provisionar_maquina \
+  --maquina maquina01 --cliente SEU_ID_CLIENTE --loja ID_NUMERICO_DA_LOJA \
+  --nome "Calibrador 01" --preco 2.00 --segundos 240 \
+  --ca /etc/ssl/certs/GTS_Root_R4.pem --aceitar-legado
+```
+
+Se o cliente já possui webhook, informe o **token original existente** quando
+solicitado; o hash não pode substituir o original. O script não troca tokens ou
+configurações existentes. Para uma máquina já cadastrada no Supabase, forneça
+também seu token original em `OVERPAG_TOKEN_MAQUINA`; preço, tempo e demais campos
+devem coincidir. Um caixa que já existia no Mercado Pago antes deste script é
+recusado para evitar substituir pedidos em operação.
+
+## Arquivos e próximos passos
+
+Em `provisionados/CLIENTE/MAQUINA/`:
+
+- `qrcode.svg`: QR estático do caixa retornado pelo Mercado Pago, para impressão.
+- `overpag_config.h`: URL, ID, token, senha do portal e CA para o ESP32.
+- `webhook.txt`: URL privada de notificações, para o painel Mercado Pago (evento payment).
+- `segredos.json`: tokens originais e progresso para retomar uma falha.
+
+Guarde essa pasta com segurança: ela é ignorada pelo Git e os arquivos são criados
+com permissão 0600. O script não grava o access token MP ou a chave Supabase nos
+arquivos gerados, mas cadastra o access token MP na tabela `postos`.
+Não compartilhe `segredos.json`, `overpag_config.h` ou a URL completa do webhook.
+
+Copie o `.h` para o sketch e grave a placa. Verifique `HTTP=200` no polling e
+teste um pagamento PIX, confirmando um único comando e seu resultado no banco.
+A API atual só libera pagamentos `pix`, aprovados e em BRL: pagamentos por outros
+métodos eventualmente oferecidos pelo QR não liberam a máquina.
+
+Sem `--rearme`, fica pronto apenas o primeiro pedido, válido por 30 dias.
+Para reutilizar o QR após cada pagamento, use `--rearme` desde a primeira execução
+e mantenha `python -m backend.rearmar_pix` em um Background Worker separado no Render,
+com as variáveis do Supabase. Configure também o webhook no painel MP: os pedidos
+posteriores do worker dependem dessa configuração global de notificações.
+
+O script realiza chamadas externas e grava cadastros quando executado. Operações
+entre Supabase e MP não são uma única transação: em uma falha, registros parciais
+podem permanecer. Execute novamente com os mesmos parâmetros e a mesma pasta;
+um pedido já confirmado não será recriado. Se a criação do caixa perder a resposta,
+o script interrompe ao encontrar esse caixa na próxima tentativa para revisão manual.
+
+Documentação MP:
+https://www.mercadopago.com.br/developers/pt/reference/qr-dynamic/_instore_orders_qr_seller_collectors_user_id_pos_external_pos_id_qrs/put
