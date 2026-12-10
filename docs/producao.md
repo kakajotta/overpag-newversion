@@ -49,7 +49,10 @@ Na conta nova do Render, conecte as credenciais Git da nova conta GitHub e autor
 
 Informe as duas variáveis do Supabase no formulário do Blueprint. Após o deploy, consulte `GET /healthz` para confirmar que a API está no ar e `GET /readyz` para confirmar que o acesso ao Supabase novo funciona.
 
-O rearme do QR híbrido legado é opcional. Para um caixa que depende dele, crie um **Background Worker** separado com `python -m backend.rearmar_pix` e as mesmas variáveis do Supabase. Valide o rearme com o Mercado Pago antes de ativar `rearmar_pix` na máquina. O Blueprint cria só o serviço web.
+O serviço web inclui o rearme do QR híbrido legado quando `OVERPAG_RUN_REARME=1`.
+Se preferir um Background Worker separado, execute `python -m backend.rearmar_pix`
+com as mesmas variáveis do Supabase e defina `OVERPAG_RUN_REARME=0` na API.
+Valide o rearme com o Mercado Pago antes de ativar `rearmar_pix` na máquina.
 
 ## Cadastrar uma máquina de bancada
 

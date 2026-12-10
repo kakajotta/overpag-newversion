@@ -113,10 +113,11 @@ teste um pagamento PIX, confirmando um único comando e seu resultado no banco.
 A API atual só libera pagamentos `pix`, aprovados e em BRL: pagamentos por outros
 métodos eventualmente oferecidos pelo QR não liberam a máquina.
 
-Sem `--rearme`, fica pronto apenas o primeiro pedido, válido por 30 dias.
-Para reutilizar o QR após cada pagamento, use `--rearme` desde a primeira execução
-e mantenha `python -m backend.rearmar_pix` em um Background Worker separado no Render,
-com as variáveis do Supabase. Configure também o webhook no painel MP: os pedidos
+Sem `--rearme` ou `--ativar-rearme`, fica pronto apenas o primeiro pedido, válido por 24 horas.
+O assistente único habilita o rearme automaticamente. No script avançado, use
+`--ativar-rearme` para habilitar uma máquina existente. Publique a API com
+`OVERPAG_RUN_REARME=1`, ou mantenha `python -m backend.rearmar_pix` separado.
+Configure também o webhook no painel MP: os pedidos
 posteriores do worker dependem dessa configuração global de notificações.
 
 O script realiza chamadas externas e grava cadastros quando executado. Operações

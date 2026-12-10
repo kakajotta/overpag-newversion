@@ -46,7 +46,7 @@ python -m pip install -r requirements.txt
 uvicorn backend.main:app --host 0.0.0.0 --port "${PORT:-8000}" --workers 1
 ```
 
-Se houver caixa de teste com rearme habilitado, suba `python -m backend.rearmar_pix` como processo separado. O worker usa a modalidade legada de QR híbrido já usada pelo projeto. Uma tentativa que perde a resposta repete a mesma referência. Valide o comportamento do gateway com a conta de teste. Tarefas pendentes e falhas ficam em `overpag_rearmes`. O webhook de pagamento usa o token daquela conta para verificar o PIX na API do Mercado Pago. Com `OVERPAG_REQUIRE_TOKEN_WEBHOOK=1`, a URL usa uma credencial por conta. Veja [o cadastro do webhook](docs/producao.md#cadastrar-uma-máquina-de-bancada).
+O serviço web processa o rearme quando `OVERPAG_RUN_REARME=1`. Para usar `python -m backend.rearmar_pix` como processo separado, defina `OVERPAG_RUN_REARME=0` na API. O worker usa a modalidade legada de QR híbrido já usada pelo projeto. Uma tentativa que perde a resposta repete a mesma referência. Valide o comportamento do gateway com a conta de teste. Tarefas pendentes e falhas ficam em `overpag_rearmes`. O webhook de pagamento usa o token daquela conta para verificar o PIX na API do Mercado Pago. Com `OVERPAG_REQUIRE_TOKEN_WEBHOOK=1`, a URL usa uma credencial por conta. Veja [o cadastro do webhook](docs/producao.md#cadastrar-uma-máquina-de-bancada).
 
 ## Terminal de homologação
 
