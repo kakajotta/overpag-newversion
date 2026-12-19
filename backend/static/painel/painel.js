@@ -1,5 +1,21 @@
 "use strict";
 const $ = id => document.getElementById(id);
+const INTERVALO_CONSULTA = 10 * 60 * 1000;
+const temaSistema = matchMedia("(prefers-color-scheme: dark)");
+let temaSalvo;
+try { temaSalvo = localStorage.getItem("overpag-tema"); } catch {}
+function aplicarTema() {
+  const escuro = temaSalvo ? temaSalvo === "escuro" : temaSistema.matches;
+  document.documentElement.dataset.tema = escuro ? "escuro" : "claro";
+  $("tema").setAttribute("aria-pressed", String(escuro));
+}
+$("tema").onclick = () => {
+  temaSalvo = document.documentElement.dataset.tema === "escuro" ? "claro" : "escuro";
+  try { localStorage.setItem("overpag-tema", temaSalvo); } catch {}
+  aplicarTema();
+};
+temaSistema.addEventListener("change", aplicarTema);
+aplicarTema();
 const nomes = {liberar:"Liberar serviço", renovar:"Renovar QR Pix", reiniciar:"Reiniciar ESP32", atualizar:"Atualizar firmware", rotulos:"Editar rótulos"};
 const estados = {pendente:"Na fila", reservado:"Reservado pela máquina", concluido:"Concluído", executando:"Em andamento", incerto:"Sem confirmação", expirado:"Expirado", falhou:"Falhou", reagendado:"Nova tentativa agendada"};
 let chave = "", frota = [], selecionada, filtro = "todas", atual = false, consulta, edicao;
@@ -157,5 +173,4 @@ document.querySelectorAll("[data-filtro]").forEach(b => b.onclick = () => {
 });
 $("acesso").onsubmit = e => { e.preventDefault(); if (!consulta) { chave = $("chave").value.trim(); sincronizar(); } };
 $("refresh").onclick = sincronizar; $("sair").onclick = sair; $("busca").oninput = desenhar;
-setInterval(() => { if (!document.hidden) sincronizar(); }, 10000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) sincronizar(); });
+setInterval(() => { if (!document.hidden) sincronizar(); }, INTERVALO_CONSULTA);
