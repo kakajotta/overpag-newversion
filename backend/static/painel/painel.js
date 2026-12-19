@@ -72,7 +72,15 @@ async function sincronizar() {
     if (consulta === controlador) consulta = null;
   }
 }
-function ponto(m) { return el("i", undefined, "dot " + (atual ? (m.online ? "green" : "red") : "")); }
+function estadoDaMaquina(m) {
+  return atual ? (m.online ? "Online" : "Sem comunicação") : "Dados anteriores";
+}
+function ponto(m) {
+  const cor = atual ? (m.online ? " green pulse" : " red pulse") : "";
+  const indicador = el("i", undefined, "dot" + cor);
+  indicador.setAttribute("aria-hidden", "true");
+  return indicador;
+}
 function bloco(titulo) {
   const sec = el("section", undefined, "block");
   sec.append(el("h3", titulo));
@@ -90,16 +98,16 @@ function desenhar() {
     const ativo = item.id_maquina === selecionada;
     const b = botao("", () => { selecionada = item.id_maquina; desenhar(); }, "machine" + (ativo ? " active" : ""));
     b.setAttribute("aria-pressed", String(ativo));
-    const nome = el("span", item.id_maquina);
+    const nome = el("span", item.id_maquina, "machine-name");
     nome.append(el("small", item.id_cliente));
-    b.append(ponto(item), nome, el("span","›","arrow"));
+    b.append(ponto(item), nome, el("span", estadoDaMaquina(item), "machine-state"));
     return b;
   }));
   const d = $("detalhe");
   d.replaceChildren();
   if (!m) { d.append(el("p", frota.length ? "Nenhuma máquina corresponde ao filtro." : "Nenhuma máquina cadastrada.")); return; }
-  const cab = el("div",undefined,"row"), status = el("span",undefined,"status");
-  status.append(ponto(m),atual ? (m.online ? "Online" : "Sem comunicação") : "Dados anteriores");
+  const cab = el("div",undefined,"row detail-heading"), status = el("span",undefined,"status");
+  status.append(ponto(m), estadoDaMaquina(m));
   cab.append(el("h2",m.id_maquina),status);
   const fatos = el("div",undefined,"facts");
   fatos.append(el("span","Cliente · " + (m.id_cliente || "Sem posto")),el("span","Ciclo · " + (m.tempo_segundos ?? "—") + " s"));
