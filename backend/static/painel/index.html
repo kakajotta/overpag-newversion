@@ -6,11 +6,30 @@
 <main class="wrap">
 <section id="login"><form id="acesso" class="loginbox"><h1>Acessar painel</h1><label for="chave">Chave de operador</label><input type="password" id="chave" required autocomplete="current-password"><button class="primary">Entrar</button><p id="erroLogin" role="alert"></p></form></section>
 <section id="painel" hidden>
-<div class="heading"><div><h1>Monitor de máquinas</h1><p id="sync" role="status"></p></div><button id="refresh">↻ &nbsp; Sincronizar</button></div>
+<nav class="menu" aria-label="Menu do painel"><button type="button" id="menuMaquinas" aria-pressed="true" aria-controls="vistaMaquinas">Disponibilidade</button><button type="button" id="menuFaturamento" aria-pressed="false" aria-controls="vistaFaturamento">Faturamento</button></nav>
+<section id="vistaMaquinas" aria-labelledby="tituloMaquinas">
+<div class="heading"><div><h1 id="tituloMaquinas">Monitor de máquinas</h1><p id="sync" role="status"></p></div><button id="refresh">↻ &nbsp; Sincronizar</button></div>
 <div id="aviso" role="status"></div>
 <nav class="filters" aria-label="Filtrar por comunicação"><button data-filtro="todas" aria-pressed="true">Todas <b id="total">0</b></button><button data-filtro="online"><i class="dot green"></i>Online <b id="online">0</b></button><button data-filtro="offline"><i class="dot offline"></i>Sem comunicação <b id="offline">0</b></button></nav>
 <div class="columns"><section class="card list"><label for="busca">Buscar máquina</label><input id="busca" type="search" placeholder="Máquina, cliente ou rótulo"><div id="lista"></div></section>
 <section class="card" id="detalhe" aria-label="Detalhes da máquina"><p>Selecione uma máquina.</p></section></div>
+</section>
+<section id="vistaFaturamento" aria-labelledby="tituloFaturamento" hidden>
+<div class="heading"><div><h1 id="tituloFaturamento">Faturamento</h1><p>Recebimentos brutos registrados em Pix e moedas.</p></div></div>
+<form class="card filtros-financeiros" id="filtrosFaturamento">
+<div><label for="postoFat">Posto</label><select id="postoFat"><option value="">Todos os postos</option></select></div>
+<div><label for="maquinaFat">Máquina</label><select id="maquinaFat"><option value="">Todas as máquinas</option></select></div>
+<div><label for="inicioFat">De</label><input type="date" id="inicioFat" required></div>
+<div><label for="fimFat">Até</label><input type="date" id="fimFat" required></div>
+<button type="submit" class="primary">Consultar</button>
+</form>
+<p id="situacaoFat" role="status"></p>
+<div id="dadosFat" hidden>
+<dl class="totais-financeiros"><div class="card"><dt>Total recebido</dt><dd id="totalFat"></dd></div><div class="card"><dt>Pix</dt><dd id="pixFat"></dd></div><div class="card"><dt>Moedas</dt><dd id="moedaFat"></dd></div></dl>
+<section class="card resumo-financeiro" aria-labelledby="titPostoFat"><h2 id="titPostoFat">Por posto</h2><div class="tabela-rolavel" id="tabelaPostoFat" tabindex="0" role="region" aria-labelledby="titPostoFat"></div></section>
+<section class="card resumo-financeiro" aria-labelledby="titMaquinaFat"><h2 id="titMaquinaFat">Por máquina</h2><div class="tabela-rolavel" id="tabelaMaquinaFat" tabindex="0" role="region" aria-labelledby="titMaquinaFat"></div></section>
+</div>
+</section>
 </section></main>
 <dialog id="modal"><form id="editor"><div class="dialoghead"><h2 id="titulo"></h2><button type="button" id="fechar" aria-label="Fechar">×</button></div><p id="orientacao"></p>
 <div id="campoRotulos" hidden><label for="rotulos">Rótulos separados por vírgula</label><input id="rotulos" placeholder="Manutenção, Wi-Fi desligado"><div id="sugestoes"></div></div>

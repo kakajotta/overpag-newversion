@@ -3,6 +3,7 @@ import base64
 import hashlib
 import os
 import secrets
+from datetime import date
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
@@ -48,6 +49,14 @@ async def asset(arquivo: Literal["painel.css", "painel.js"]):
 async def maquinas(request: Request, response: Response):
     response.headers.update(PRIVADO)
     return await request.app.state.banco.rpc("painel_lista")
+
+
+@admin.get("/faturamento")
+async def faturamento(inicio: date, fim: date, request: Request, response: Response):
+    if not 0 <= (fim - inicio).days <= 365 or fim == date.max:
+        raise HTTPException(422, "Selecione um período válido de até 366 dias.")
+    response.headers.update(PRIVADO)
+    return await request.app.state.banco.rpc("painel_faturamento", p_inicio=inicio.isoformat(), p_fim=fim.isoformat())
 
 
 class Rotulos(BaseModel):

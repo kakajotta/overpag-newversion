@@ -20,6 +20,9 @@ const nomes = {liberar:"Liberar serviço", renovar:"Renovar QR Pix", reiniciar:"
 const icones = {liberar:"▶", renovar:"↻", reiniciar:"⏻", atualizar:"↑", rotulos:"✎"};
 const estados = {pendente:"Na fila", reservado:"Reservado pela máquina", concluido:"Concluído", executando:"Em andamento", incerto:"Sem confirmação", expirado:"Expirado", falhou:"Falhou", reagendado:"Nova tentativa agendada"};
 let chave = "", frota = [], selecionada, filtro = "todas", atual = false, consulta, edicao;
+let consultaFat, registrosFat = [], periodoFat;
+const moedaBRL = new Intl.NumberFormat("pt-BR", {style:"currency", currency:"BRL"});
+const quantidade = new Intl.NumberFormat("pt-BR");
 const formatar = iso => new Date(iso).toLocaleString("pt-BR");
 const el = (tag, texto, classe) => {
   const n = document.createElement(tag);
@@ -41,19 +44,140 @@ function comIcone(botao, tipo) {
 }
 function sair() {
   consulta?.abort(); consulta = null;
+  consultaFat?.abort(); consultaFat = null; periodoFat = null; registrosFat = [];
+  $("dadosFat").hidden = true; $("situacaoFat").textContent = "";
+  $("tabelaPostoFat").replaceChildren(); $("tabelaMaquinaFat").replaceChildren();
+  $("totalFat").textContent = ""; $("pixFat").textContent = ""; $("moedaFat").textContent = "";
+  opcoesFat("postoFat", "Todos os postos", []);
+  opcoesFat("maquinaFat", "Todas as máquinas", []);
+  abrirVista(false);
   chave = ""; frota = []; selecionada = null; atual = false;
   $("modal").close(); $("login").hidden = false; $("painel").hidden = true;
   $("sair").hidden = true; $("chave").value = ""; $("lista").replaceChildren(); $("detalhe").replaceChildren();
 }
 async function api(caminho, op = {}) {
-  const r = await fetch("/api/painel/" + caminho, {...op, cache:"no-store", headers:{...op.headers, Authorization:"Bearer " + chave}});
+  const credencial = chave;
+  const r = await fetch("/api/painel/" + caminho, {...op, cache:"no-store", headers:{...op.headers, Authorization:"Bearer " + credencial}});
   if (!r.ok) {
     const dados = await r.json().catch(() => ({}));
     const msg = typeof dados.detail === "string" ? dados.detail : "Dados inválidos ou serviço indisponível.";
-    if (r.status === 401) { sair(); $("erroLogin").textContent = msg; }
+    if (r.status === 401 && chave === credencial && !op.signal?.aborted) { sair(); $("erroLogin").textContent = msg; }
     throw Error(msg);
   }
   return r.status === 204 ? null : r.json();
+}
+function abrirVista(financeiro) {
+  $("vistaMaquinas").hidden = financeiro;
+  $("vistaFaturamento").hidden = !financeiro;
+  $("menuMaquinas").setAttribute("aria-pressed", String(!financeiro));
+  $("menuFaturamento").setAttribute("aria-pressed", String(financeiro));
+}
+function iniciarDatasFat() {
+  const partes = new Intl.DateTimeFormat("pt-BR", {timeZone:"America/Sao_Paulo", year:"numeric", month:"2-digit", day:"2-digit"})
+    .formatToParts(new Date());
+  const {year, month, day} = Object.fromEntries(partes.map(p => [p.type, p.value]));
+  $("inicioFat").value = `${year}-${month}-01`;
+  $("fimFat").value = `${year}-${month}-${day}`;
+}
+function opcoesFat(id, todos, valores) {
+  const select = $(id), anterior = select.value;
+  const opcoes = [...new Set(valores)].sort((a, b) => a.localeCompare(b, "pt-BR", {numeric:true}));
+  select.replaceChildren(new Option(todos, ""), ...opcoes.map(valor => new Option(valor, valor)));
+  if (opcoes.includes(anterior)) select.value = anterior;
+}
+function maquinasDoPosto() {
+  const posto = $("postoFat").value;
+  return registrosFat.filter(item => !posto || item.id_posto === posto);
+}
+function opcoesMaquinasFat() {
+  opcoesFat("maquinaFat", "Todas as máquinas", maquinasDoPosto().map(item => item.id_maquina));
+}
+function resumoVazio() {
+  return {pix_centavos:0, moeda_centavos:0, registros:0};
+}
+function somarRecebimentos(resumo, item) {
+  resumo.pix_centavos += item.pix_centavos;
+  resumo.moeda_centavos += item.moeda_centavos;
+  resumo.registros += item.registros;
+  return resumo;
+}
+const valorBRL = centavos => moedaBRL.format(centavos / 100);
+function tabelaFat(destino, legenda, titulos, linhas) {
+  const area = $(destino);
+  if (!linhas.length) { area.replaceChildren(el("p", "Nenhuma máquina cadastrada no filtro.")); return; }
+  const tabela = el("table"), cabecalho = tabela.createTHead().insertRow(), corpo = tabela.createTBody();
+  tabela.setAttribute("aria-label", legenda);
+  for (const titulo of [...titulos, "Pix", "Moedas", "Total", "Registros"]) {
+    const th = el("th", titulo);
+    th.scope = "col";
+    cabecalho.append(th);
+  }
+  for (const {nomes, valores} of linhas) {
+    const linha = corpo.insertRow();
+    const rotulo = el("th", nomes[0]);
+    rotulo.scope = "row";
+    linha.append(rotulo);
+    for (const nome of nomes.slice(1)) linha.insertCell().textContent = nome;
+    for (const valor of [valorBRL(valores.pix_centavos), valorBRL(valores.moeda_centavos),
+      valorBRL(valores.pix_centavos + valores.moeda_centavos), quantidade.format(valores.registros)]) {
+      const celula = linha.insertCell();
+      celula.className = "valor-financeiro";
+      celula.textContent = valor;
+    }
+  }
+  area.replaceChildren(tabela);
+}
+function desenharFat() {
+  if (!periodoFat) return;
+  const maquina = $("maquinaFat").value;
+  const filtradas = maquinasDoPosto().filter(item => !maquina || item.id_maquina === maquina);
+  const totais = filtradas.reduce(somarRecebimentos, resumoVazio());
+  $("totalFat").textContent = valorBRL(totais.pix_centavos + totais.moeda_centavos);
+  $("pixFat").textContent = valorBRL(totais.pix_centavos);
+  $("moedaFat").textContent = valorBRL(totais.moeda_centavos);
+  const porPosto = new Map();
+  for (const item of filtradas) {
+    if (!porPosto.has(item.id_posto)) porPosto.set(item.id_posto, resumoVazio());
+    somarRecebimentos(porPosto.get(item.id_posto), item);
+  }
+  tabelaFat("tabelaPostoFat", "Recebimentos por posto", ["Posto"],
+    [...porPosto].map(([posto, valores]) => ({nomes:[posto], valores})));
+  tabelaFat("tabelaMaquinaFat", "Recebimentos por máquina", ["Máquina", "Posto"],
+    filtradas.map(item => ({nomes:[item.id_maquina, item.id_posto], valores:item})));
+  const data = iso => iso.split("-").reverse().join("/");
+  $("situacaoFat").textContent = `Período consultado: ${data(periodoFat.inicio)} a ${data(periodoFat.fim)}.` +
+    (totais.registros ? "" : " Nenhum recebimento registrado neste filtro.");
+  $("dadosFat").hidden = false;
+}
+async function consultarFat() {
+  if (!chave) return;
+  consultaFat?.abort();
+  const controlador = new AbortController();
+  consultaFat = controlador;
+  const periodo = {inicio:$("inicioFat").value, fim:$("fimFat").value};
+  periodoFat = null;
+  $("dadosFat").hidden = true;
+  $("postoFat").disabled = true; $("maquinaFat").disabled = true;
+  $("situacaoFat").textContent = "Consultando recebimentos…";
+  const timeout = setTimeout(() => controlador.abort(), 12000);
+  try {
+    const dados = await api("faturamento?" + new URLSearchParams(periodo), {signal:controlador.signal});
+    if (consultaFat !== controlador) return;
+    registrosFat = dados;
+    periodoFat = periodo;
+    opcoesFat("postoFat", "Todos os postos", registrosFat.map(item => item.id_posto));
+    opcoesMaquinasFat();
+    desenharFat();
+  } catch (e) {
+    if (consultaFat === controlador) $("situacaoFat").textContent =
+      e.name === "AbortError" ? "Tempo de resposta do servidor excedido." : e.message;
+  } finally {
+    clearTimeout(timeout);
+    if (consultaFat === controlador) {
+      consultaFat = null;
+      $("postoFat").disabled = !periodoFat; $("maquinaFat").disabled = !periodoFat;
+    }
+  }
 }
 async function sincronizar() {
   if (!chave || consulta) return;
@@ -193,4 +317,13 @@ document.querySelectorAll("[data-filtro]").forEach(b => b.onclick = () => {
 });
 $("acesso").onsubmit = e => { e.preventDefault(); if (!consulta) { chave = $("chave").value.trim(); sincronizar(); } };
 $("refresh").onclick = sincronizar; $("sair").onclick = sair; $("busca").oninput = desenhar;
+$("menuMaquinas").onclick = () => abrirVista(false);
+$("menuFaturamento").onclick = () => {
+  abrirVista(true);
+  if (!$("inicioFat").value && !$("fimFat").value) iniciarDatasFat();
+  if (!periodoFat && !consultaFat && $("filtrosFaturamento").checkValidity()) consultarFat();
+};
+$("filtrosFaturamento").onsubmit = e => { e.preventDefault(); consultarFat(); };
+$("postoFat").onchange = () => { opcoesMaquinasFat(); desenharFat(); };
+$("maquinaFat").onchange = desenharFat;
 setInterval(() => { if (!document.hidden) sincronizar(); }, INTERVALO_CONSULTA);

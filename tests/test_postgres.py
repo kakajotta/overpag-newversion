@@ -57,6 +57,26 @@ class EntregaPostgresTest(unittest.TestCase):
                 has_table_privilege('service_role', 'public.overpag_webhooks', 'SELECT')
         """), "t|t|t|t|t")
 
+    def test_faturamento_separa_caixas_e_respeita_dia_de_brasilia(self):
+        self.consulta("""
+            insert into public.pagamentos (id_maquina, id_pix, valor, tipo_pagamento, status, created_at) values
+                ('caixa_a', 80001, 5.25, 'pix', 'approved', '2010-07-01 03:00+00'),
+                ('caixa_a', null, 2, 'moeda', 'approved', '2010-07-02 02:59:59+00'),
+                ('caixa_a', 80002, 80, 'pix', 'approved', '2010-07-01 02:59:59+00'),
+                ('caixa_a', 80003, 80, 'pix', 'approved', '2010-07-02 03:00+00'),
+                ('caixa_a', 80004, 80, 'pix', 'rejected', '2010-07-01 20:00+00'),
+                ('caixa_a_lavadora', 80005, 9.75, 'pix', 'approved', '2010-07-01 20:00+00');
+        """)
+        linhas = json.loads(self.consulta("select overpag_painel_faturamento('2010-07-01','2010-07-01')"))
+        caixas = {item["id_maquina"]: item for item in linhas}
+        self.assertEqual(caixas["caixa_a"], {"id_maquina": "caixa_a", "id_posto": "posto", "pix_centavos": 525,
+                                            "moeda_centavos": 200, "registros": 2})
+        self.assertEqual(caixas["caixa_a_lavadora"]["pix_centavos"], 975)
+        self.assertEqual(caixas["caixa_d"]["registros"], 0)
+        self.assertEqual(self.psql("-c", """
+            select has_function_privilege('authenticated', 'public.overpag_painel_faturamento(date,date)', 'EXECUTE')
+        """), "f")
+
     def test_pix_conta_caixa_retry_reserva_e_ack(self):
         evento = "select overpag_receber_pix('posto','caixa_a_lavadora_2026',123,2)"
         self.assertCountEqual(self.concorrente([evento, evento]), ["registrado", "duplicado"])

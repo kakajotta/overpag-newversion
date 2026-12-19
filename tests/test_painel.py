@@ -53,6 +53,23 @@ class PainelTest(unittest.IsolatedAsyncioTestCase):
         self.banco.linhas.assert_awaited_with("overpag_manutencao", "imagem", id_maquina="caixa_a",
                                               id=self.id, tipo="atualizar", estado="executando")
 
+    async def test_faturamento_requer_operador_e_periodo_valido(self):
+        rota = "/api/painel/faturamento"
+        params = {"inicio": "2026-12-01", "fim": "2026-12-31"}
+        for headers in [{}, {"Authorization": "Bearer token-da-maquina"}]:
+            self.assertEqual((await self.client.get(rota, params=params, headers=headers)).status_code, 401)
+        for fim in ["2026-11-30", "2028-12-31", "9999-12-31", "inválido"]:
+            self.assertEqual((await self.client.get(rota, params={**params, "fim": fim}, headers=self.auth)).status_code, 422)
+        self.banco.rpc.assert_not_awaited()
+
+        dados = [{"id_posto": "posto_a", "id_maquina": "caixa_a", "pix_centavos": 520,
+                  "moeda_centavos": 200, "registros": 2}]
+        self.banco.rpc.return_value = dados
+        resposta = await self.client.get(rota, params=params, headers=self.auth)
+        self.assertEqual(resposta.json(), dados)
+        self.assertEqual(resposta.headers["cache-control"], "no-store")
+        self.banco.rpc.assert_awaited_once_with("painel_faturamento", p_inicio=params["inicio"], p_fim=params["fim"])
+
     def test_rejeita_imagem_corrompida_ou_de_outra_maquina(self):
         dados = bytearray(288)
         dados[0], dados[23] = 0xe9, 1

@@ -124,8 +124,7 @@ Sem `--rearme` ou `--ativar-rearme`, fica pronto apenas o primeiro pedido, váli
 O assistente único habilita o rearme automaticamente. No script avançado, use
 `--ativar-rearme` para habilitar uma máquina existente. Publique a API com
 `OVERPAG_RUN_REARME=1`, ou mantenha `python -m backend.rearmar_pix` separado.
-Configure também o webhook no painel MP: os pedidos
-posteriores do worker dependem dessa configuração global de notificações.
+Siga o [passo a passo do painel Mercado Pago](manual-overpag.md#configurar-o-webhook-no-mercado-pago) para configurar a URL de `webhook.txt`. O backend atualizado envia uma URL própria nos pedidos de rearme.
 
 O script realiza chamadas externas e grava cadastros quando executado. Operações
 entre Supabase e MP não são uma única transação: em uma falha, registros parciais

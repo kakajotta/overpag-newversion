@@ -112,6 +112,24 @@ ls -1 provisionados/postoexemplo/maquina01/
 
 Guarde uma cópia privada de `provisionados/` e do `.env` ao trocar de computador. O banco conserva o hash da credencial; o token original necessário para gravar o ESP32 está nos arquivos locais protegidos. Compartilhe com o posto o `qrcode.svg` da máquina. Reserve os demais arquivos aos responsáveis pelo suporte e pela instalação. Ao encaminhar logs, oculte o token que aparece na URL do webhook. Se ele for exposto, troque a credencial e atualize a URL configurada no Mercado Pago.
 
+### Configurar o webhook no Mercado Pago
+
+O token do OverPag **vai no final da URL**. O assistente já monta o endereço completo no arquivo `provisionados/CLIENTE/MAQUINA/webhook.txt`. Abra o arquivo no seu computador e copie a linha inteira. O formato é:
+
+```text
+https://SEU-SERVICO.onrender.com/webhook/ID_DO_CLIENTE/TOKEN_ORIGINAL_DO_WEBHOOK
+```
+
+1. Entre no [painel de desenvolvedores do Mercado Pago](https://www.mercadopago.com.br/developers/panel/app) com a conta que recebe o PIX. Em **Suas integrações**, abra a aplicação que corresponde ao access token usado para cadastrar o caixa.
+2. No menu lateral, abra **Webhooks → Configurar notificações**.
+3. Selecione **Modo de produção**, para cobranças reais, e cole a linha completa de `webhook.txt` no campo **URL de produção** ou **URL HTTPS**.
+4. Marque **Pagamentos (`payment`)** e clique em **Salvar configuração**. O fluxo QR legado do OverPag usa esse evento. Se o painel oferecer apenas **Order (Mercado Pago)**, confira se você abriu a aplicação do fluxo legado antes de alterar a configuração.
+5. No teste de bancada, confirme que o evento chegou à rota do cliente e que o PIX aprovado aparece em `pagamentos` com um comando para a máquina correta. O HTTP `200` do webhook confirma o recebimento da requisição.
+
+O assistente usa o **token original do webhook** na URL e salva o SHA-256 no Supabase. A **assinatura secreta** que aparece no painel é uma credencial gerada pelo próprio Mercado Pago. Para este passo, preencha apenas a URL com o conteúdo de `webhook.txt`. [Configuração no painel do Mercado Pago](https://www.mercadopago.com.br/developers/pt/docs/checkout-pro-preferences/payment-notifications)
+
+Se a mesma aplicação atende mais de um ID de cliente do OverPag, a URL do painel é compartilhada. Preserve a configuração dos caixas em operação. O assistente informa a URL do cliente no pedido inicial, e o backend atualizado informa a URL própria de cada rearme. [URL de notificação por pedido](https://www.mercadopago.com.br/developers/pt/reference/qr-dynamic/_instore_orders_qr_seller_collectors_user_id_pos_external_pos_id_qrs/put)
+
 ## 5. Gravar o ESP32 e conectar o Wi-Fi
 
 1. Abra [firmware/V5_1_6/V5_1_6.ino](../firmware/V5_1_6/V5_1_6.ino) no Arduino IDE. O `overpag_config.h` deve estar na mesma pasta. Antes de gravar, confira `OVERPAG_MAQUINA` e a URL da API.
@@ -131,6 +149,15 @@ Faça o primeiro teste com o equipamento em condição segura de acionamento. Po
 4. Confira a reserva `API reserva: HTTP=204`, o acionamento físico e o estado final `concluido`. O aceite do resultado também retorna HTTP 204.
 5. Confirme que o QR rearmado voltou a aceitar cobrança. Teste um segundo PIX de bancada e verifique se a notificação do rearme ficou vinculada à mesma máquina.
 6. Em um posto com vários caixas, confira se cada QR libera somente a máquina correspondente antes de colocar as demais em operação.
+
+Em espera e sem falhas, o ESP32 agenda a próxima consulta entre 3 e 3,8 segundos
+após terminar a anterior. Para medir a entrega em bancada, compare
+`overpag_comandos.criado_em` com o horário do acionamento indicado por
+`API: rele digital acionado unix_ms=...` no Monitor Serial. No SQL Editor, use
+`extract(epoch from criado_em) * 1000` para obter a marca do banco em milissegundos.
+Essa diferença mede o trecho desde o comando disponível na API até o acionamento.
+Para incluir o tempo do Mercado Pago, compare também com o horário de aprovação
+da transação.
 
 O pedido híbrido gerado nesse fluxo tem validade de um dia. O rearme automático cria o próximo pedido após um pagamento aceito. Se um caixa ficar parado e a cobrança expirar, use a renovação manual.
 
