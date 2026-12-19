@@ -18,7 +18,6 @@ h1,h2,h3,p{margin:0}h1{font-size:clamp(1.8rem,4vw,2.55rem);letter-spacing:-.055e
 [data-tema="escuro"] header { background: #142624; }
 [data-tema="escuro"] :is(.card, .loginbox, dialog, input, button, .status) { background: #1c2a29; }
 [data-tema="escuro"] input { border-color: #507069; }
-[data-tema="escuro"] .tag { background: #2c413d; }
 [data-tema="escuro"] :is(button:enabled:hover, .machine.active, .filters [aria-pressed="true"]) {
   background: #29483d;
   color: #d1f1e6;
@@ -39,12 +38,16 @@ h1,h2,h3,p{margin:0}h1{font-size:clamp(1.8rem,4vw,2.55rem);letter-spacing:-.055e
 :root {
   --surface-shadow: 0 10px 30px #163a2810;
   --online: #168260;
-  --offline: #c13c39;
+  --offline: #667782;
+  --tag-bg: #e9e6fa;
+  --tag-text: #483879;
 }
 :root[data-tema="escuro"] {
   --surface-shadow: 0 10px 30px #0003;
   --online: #53c795;
-  --offline: #f57974;
+  --offline: #a5b0bb;
+  --tag-bg: #3c3154;
+  --tag-text: #e1d4ff;
 }
 .card, .loginbox {
   box-shadow: var(--surface-shadow);
@@ -79,7 +82,7 @@ h1,h2,h3,p{margin:0}h1{font-size:clamp(1.8rem,4vw,2.55rem);letter-spacing:-.055e
   color: var(--online);
   background: currentColor;
 }
-.dot.red {
+.dot.offline {
   color: var(--offline);
   background: currentColor;
 }
@@ -97,4 +100,40 @@ h1,h2,h3,p{margin:0}h1{font-size:clamp(1.8rem,4vw,2.55rem);letter-spacing:-.055e
 }
 @media (prefers-reduced-motion: reduce) {
   .dot.pulse::after { animation: none; opacity: 0; }
+}
+
+.tag {
+  max-width: 100%;
+  background: var(--tag-bg);
+  color: var(--tag-text);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.machine-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+.machine-tags .tag {
+  padding: 2px 6px;
+  font-size: .69rem;
+}
+.actions button, .quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.action-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 1.65em;
+  height: 1.65em;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  font: 650 1.05em/1 system-ui, sans-serif;
+}
+.quiet .action-icon {
+  border: 0;
 }

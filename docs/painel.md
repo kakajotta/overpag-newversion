@@ -11,7 +11,7 @@ O painel roda no mesmo serviço FastAPI da máquina. Em produção, abra `https:
 
 ## Acompanhar e operar
 
-O painel consulta a frota a cada 10 minutos enquanto está visível. Use **Sincronizar** para consultar na hora. O botão **Tema escuro** alterna a aparência e salva a preferência neste navegador. O ponto fica vermelho quando o servidor passa 90 segundos sem contato autenticado e volta a verde na consulta seguinte ao retorno da máquina. Uma máquina recém-cadastrada mostra “Aguardando o primeiro contato autenticado”. Se o navegador perder o servidor, o painel informa a hora da última consulta e desativa os comandos até recuperar a conexão.
+O painel consulta a frota a cada 10 minutos enquanto está visível. Use **Sincronizar** para consultar na hora. O botão **Tema escuro** alterna a aparência e salva a preferência neste navegador. O ponto fica cinza quando o servidor passa 90 segundos sem contato autenticado e volta a verde na consulta seguinte ao retorno da máquina. Uma máquina recém-cadastrada mostra “Aguardando o primeiro contato autenticado”. Se o navegador perder o servidor, o painel informa a hora da última consulta e desativa os comandos até recuperar a conexão.
 
 O firmware atualizado envia presença também durante um atendimento. O firmware anterior só permite inferir presença pelas consultas de pagamento e pode aparecer sem comunicação durante um ciclo longo.
 

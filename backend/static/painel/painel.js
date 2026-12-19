@@ -17,6 +17,7 @@ $("tema").onclick = () => {
 temaSistema.addEventListener("change", aplicarTema);
 aplicarTema();
 const nomes = {liberar:"Liberar serviço", renovar:"Renovar QR Pix", reiniciar:"Reiniciar ESP32", atualizar:"Atualizar firmware", rotulos:"Editar rótulos"};
+const icones = {liberar:"▶", renovar:"↻", reiniciar:"⏻", atualizar:"↑", rotulos:"✎"};
 const estados = {pendente:"Na fila", reservado:"Reservado pela máquina", concluido:"Concluído", executando:"Em andamento", incerto:"Sem confirmação", expirado:"Expirado", falhou:"Falhou", reagendado:"Nova tentativa agendada"};
 let chave = "", frota = [], selecionada, filtro = "todas", atual = false, consulta, edicao;
 const formatar = iso => new Date(iso).toLocaleString("pt-BR");
@@ -31,6 +32,12 @@ function botao(texto, fn, classe) {
   b.type = "button";
   b.onclick = fn;
   return b;
+}
+function comIcone(botao, tipo) {
+  const icone = el("span", icones[tipo], "action-icon");
+  icone.setAttribute("aria-hidden", "true");
+  botao.prepend(icone);
+  return botao;
 }
 function sair() {
   consulta?.abort(); consulta = null;
@@ -76,7 +83,7 @@ function estadoDaMaquina(m) {
   return atual ? (m.online ? "Online" : "Sem comunicação") : "Dados anteriores";
 }
 function ponto(m) {
-  const cor = atual ? (m.online ? " green pulse" : " red pulse") : "";
+  const cor = atual ? (m.online ? " green pulse" : " offline pulse") : "";
   const indicador = el("i", undefined, "dot" + cor);
   indicador.setAttribute("aria-hidden", "true");
   return indicador;
@@ -100,6 +107,11 @@ function desenhar() {
     b.setAttribute("aria-pressed", String(ativo));
     const nome = el("span", item.id_maquina, "machine-name");
     nome.append(el("small", item.id_cliente));
+    if (item.rotulos.length) {
+      const rotulos = el("span", undefined, "machine-tags");
+      rotulos.append(...item.rotulos.map(rotulo => el("span", rotulo, "tag")));
+      nome.append(rotulos);
+    }
     b.append(ponto(item), nome, el("span", estadoDaMaquina(item), "machine-state"));
     return b;
   }));
@@ -113,7 +125,7 @@ function desenhar() {
   fatos.append(el("span","Cliente · " + (m.id_cliente || "Sem posto")),el("span","Ciclo · " + (m.tempo_segundos ?? "—") + " s"));
   if (!m.habilitada) fatos.append(el("span","Máquina desabilitada"));
   d.append(cab,fatos,el("p",m.ultimo_contato ? "Último contato em " + formatar(m.ultimo_contato) : "Aguardando o primeiro contato autenticado."));
-  const tags = bloco("Rótulos"), linha = el("div",undefined,"row"), editar = botao("Editar",()=>abrir(m,"rotulos"),"quiet");
+  const tags = bloco("Rótulos"), linha = el("div",undefined,"row"), editar = comIcone(botao("Editar",()=>abrir(m,"rotulos"),"quiet"),"rotulos");
   editar.disabled = !atual; linha.append(tags.firstChild,editar); tags.append(linha);
   const chips = el("div",undefined,"tags");
   chips.append(...m.rotulos.map(t => el("span",t,"tag")));
@@ -121,7 +133,7 @@ function desenhar() {
   tags.append(chips); d.append(tags);
   const op = bloco("Comandos"), botoes = el("div",undefined,"actions");
   for (const tipo of ["liberar","renovar","reiniciar","atualizar"]) {
-    const b = botao(nomes[tipo],()=>abrir(m,tipo));
+    const b = comIcone(botao(nomes[tipo],()=>abrir(m,tipo)),tipo);
     b.disabled = !atual || !m.habilitada || (tipo !== "renovar" && !m.online) || (["reiniciar","atualizar"].includes(tipo) && !m.firmware);
     botoes.append(b);
   }
