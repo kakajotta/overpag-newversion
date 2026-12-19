@@ -15,6 +15,13 @@ consulta o endereço Pix e verifica estado ATIVA e valor. Copia automaticamente
 O Arduino IDE usará esse arquivo na próxima compilação; a gravação depende da
 placa conectada e da porta selecionada.
 
+Na primeira configuração da loja, informe o CEP. O assistente consulta a BrasilAPI
+para sugerir rua, cidade, estado e, quando disponíveis, latitude e longitude.
+O bairro aparece para conferência. Preencha o número e confirme a localização do
+estabelecimento, pois as coordenadas do CEP podem ser aproximadas. Se a consulta
+falhar ou não retornar coordenadas, você pode informar os dados manualmente.
+O assistente reutiliza o endereço já salvo nas próximas máquinas do cliente.
+
 Para retomar a máquina atual sem preencher tudo:
 
 ```sh

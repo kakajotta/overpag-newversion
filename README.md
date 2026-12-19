@@ -1,5 +1,7 @@
 # OverPag
 
+Consulte o [manual de instalação e operação](docs/manual-overpag.md) para cadastrar, instalar e acompanhar as máquinas.
+
 Para cadastrar cliente e máquina em um único assistente no computador, execute
 `.venv/bin/python -m scripts.cadastrar_cliente`. Ele também verifica a cobrança
 Pix e instala os tokens e a CA no sketch, guardando backup do arquivo anterior.

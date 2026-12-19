@@ -1,18 +1,27 @@
 """Worker do rearme de QR híbrido para uma instância paralela do OverPag."""
 import asyncio
 import logging
+import os
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 import httpx
 
-from backend.main import Banco, clientes_http
+from backend.main import Banco, clientes_http, referencia_rearme
 
 logger = logging.getLogger(__name__)
 
 
 async def rearmar(banco, mercado_pago, tarefa):
+    url = os.environ.get("OVERPAG_PUBLIC_URL") or os.environ.get("RENDER_EXTERNAL_URL", "")
+    base = urlsplit(url)
+    if (
+        base.scheme != "https" or not base.hostname or base.username
+        or base.path not in ("", "/") or base.query or base.fragment
+    ):
+        return "Configure a URL HTTPS pública da API em OVERPAG_PUBLIC_URL"
+
     postos = await banco.linhas(
         "postos", "access_token", id_cliente=tarefa["id_cliente"], id_posto=tarefa["id_maquina"],
     )
@@ -32,7 +41,8 @@ async def rearmar(banco, mercado_pago, tarefa):
     caixa = quote(tarefa["id_maquina"], safe="")
     valor = float(tarefa["valor"])
     pedido = {
-        "external_reference": f'{tarefa["id_maquina"]}_rearme_{tarefa["id"]}',
+        "external_reference": referencia_rearme(tarefa["id_maquina"], tarefa["id"]),
+        "notification_url": f'{url.rstrip("/")}/webhooks/mercado-pago/rearme/{tarefa["id"]}',
         "title": "Calibrador Automotivo",
         "description": f"Ficha de R$ {valor:.2f}",
         "expiration_date": (datetime.now(timezone.utc)+timedelta(days=1)).isoformat(timespec='milliseconds'),

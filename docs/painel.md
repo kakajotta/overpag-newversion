@@ -6,7 +6,7 @@ O painel roda no mesmo serviço FastAPI da máquina. Em produção, abra `https:
 
 1. No SQL Editor do Supabase, aplique [004_painel.sql](../migrations/004_painel.sql) depois das migrações 000 a 003. Em um projeto já provisionado basta aplicar a 004 uma vez.
 2. Gere uma chave com `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`. Em **Environment** do Web Service do Render, salve o resultado em `OVERPAG_PAINEL_TOKEN`. Guarde essa chave para entrar no painel por HTTPS.
-3. Publique a versão do backend que contém o painel. A renovação de QR usa o worker de rearme já existente. Mantenha o worker integrado ou o processo separado ativo e a notificação de pagamentos da conta configurada no Mercado Pago.
+3. Publique a versão do backend que contém o painel. A renovação de QR usa o worker de rearme já existente. Mantenha o worker integrado ou o processo separado ativo e a notificação de pagamentos da conta configurada no Mercado Pago. O worker usa a URL pública do Render em `RENDER_EXTERNAL_URL` ou o endereço HTTPS definido em `OVERPAG_PUBLIC_URL` para receber a notificação do pedido renovado.
 4. Na Arduino IDE, abra [V5_1_6.ino](../firmware/V5_1_6/V5_1_6.ino), confira o `overpag_config.h` privado do terminal e grave a primeira versão com suporte ao painel por USB. Use a placa ESP32 correspondente, o core Espressif 4.0.0 e um esquema de partições com dois slots de aplicação OTA. A versão desta alteração foi compilada para DOIT ESP32 DEVKIT V1.
 
 ## Acompanhar e operar
