@@ -1,6 +1,7 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const INTERVALO_CONSULTA = 10 * 60 * 1000;
+const INTERVALO_MANUTENCAO = 5000;
 const temaSistema = matchMedia("(prefers-color-scheme: dark)");
 let temaSalvo;
 try { temaSalvo = localStorage.getItem("overpag-tema"); } catch {}
@@ -16,9 +17,9 @@ $("tema").onclick = () => {
 };
 temaSistema.addEventListener("change", aplicarTema);
 aplicarTema();
-const nomes = {liberar:"Liberar serviço", renovar:"Renovar QR Pix", reiniciar:"Reiniciar ESP32", atualizar:"Atualizar firmware", rotulos:"Editar rótulos"};
+const nomes = {liberar:"Liberar serviço", renovar:"Renovar QR Pix", reiniciar:"Reiniciar ESP32", atualizar:"Atualizar firmware", rotulos:"Editar rótulos", cancelar:"Cancelar reinício"};
 const icones = {liberar:"▶", renovar:"↻", reiniciar:"⏻", atualizar:"↑", rotulos:"✎"};
-const estados = {pendente:"Na fila", reservado:"Reservado pela máquina", concluido:"Concluído", executando:"Em andamento", incerto:"Sem confirmação", expirado:"Expirado", falhou:"Falhou", reagendado:"Nova tentativa agendada"};
+const estados = {pendente:"Na fila", reservado:"Reservado pela máquina", concluido:"Concluído", executando:"Em andamento", incerto:"Sem confirmação", expirado:"Expirado", falhou:"Falhou", reagendado:"Nova tentativa agendada", cancelado:"Cancelado"};
 let chave = "", frota = [], selecionada, filtro = "todas", atual = false, consulta, edicao;
 let consultaFat, registrosFat = [], periodoFat;
 const moedaBRL = new Intl.NumberFormat("pt-BR", {style:"currency", currency:"BRL"});
@@ -270,15 +271,18 @@ function desenhar() {
     const entrada = el("div",undefined,"history"), row = el("div",undefined,"row");
     row.append(el("strong",nomes[h.tipo]),el("span",estados[h.estado] || h.estado,"state"));
     entrada.append(row,el("small",formatar(h.criado_em)));
+    if (atual && h.tipo === "reiniciar" && h.estado === "pendente") {
+      entrada.append(botao(nomes.cancelar, () => abrir(m, "cancelar", h.id), "quiet"));
+    }
     if (h.detalhe) entrada.append(el("small",h.detalhe));
     hist.append(entrada);
   }
   d.append(hist);
 }
-function abrir(m,tipo) {
-  edicao = {maquina:m.id_maquina,tipo,id:crypto.randomUUID()};
+function abrir(m,tipo,id = crypto.randomUUID()) {
+  edicao = {maquina:m.id_maquina,tipo,id};
   $("titulo").textContent = nomes[tipo];
-  const notas = {liberar:"Liberar um ciclo de " + m.tempo_segundos + " segundos", renovar:"Substituir o pedido Pix do caixa", reiniciar:"Reiniciar quando o atendimento terminar", atualizar:"Instalar o arquivo e reiniciar após a verificação", rotulos:"Salvar as anotações desta máquina"};
+  const notas = {liberar:"Liberar um ciclo de " + m.tempo_segundos + " segundos", renovar:"Substituir o pedido Pix do caixa", reiniciar:"Reiniciar quando o atendimento terminar", atualizar:"Instalar o arquivo e reiniciar após a verificação", rotulos:"Salvar as anotações desta máquina", cancelar:"Retirar o pedido de reinício da fila"};
   $("orientacao").textContent = notas[tipo] + " · " + m.id_maquina;
   $("campoRotulos").hidden = tipo !== "rotulos"; $("campoImagem").hidden = tipo !== "atualizar";
   $("rotulos").value = m.rotulos.join(", "); $("arquivo").value = ""; $("arquivo").required = tipo === "atualizar";
@@ -294,6 +298,8 @@ $("editor").onsubmit = async e => {
     if (tipo === "rotulos") {
       const rotulos = $("rotulos").value.split(",").map(s=>s.trim()).filter(Boolean);
       await api(path+"/rotulos",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({rotulos})});
+    } else if (tipo === "cancelar") {
+      await api(path+"/reinicios/"+id+"/cancelamento",{method:"PUT"});
     } else {
       await api(path+"/acoes/"+tipo+"/"+id,{method:"PUT",body:tipo === "atualizar" ? $("arquivo").files[0] : null});
     }
@@ -327,3 +333,10 @@ $("filtrosFaturamento").onsubmit = e => { e.preventDefault(); consultarFat(); };
 $("postoFat").onchange = () => { opcoesMaquinasFat(); desenharFat(); };
 $("maquinaFat").onchange = desenharFat;
 setInterval(() => { if (!document.hidden) sincronizar(); }, INTERVALO_CONSULTA);
+setInterval(() => {
+  if (document.hidden || $("vistaMaquinas").hidden) return;
+  const emAndamento = frota.some(m => m.historico.some(h =>
+    (h.tipo === "reiniciar" || h.tipo === "atualizar") &&
+    (h.estado === "pendente" || h.estado === "executando")));
+  if (emAndamento) sincronizar();
+}, INTERVALO_MANUTENCAO);

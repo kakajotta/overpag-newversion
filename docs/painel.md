@@ -13,6 +13,10 @@ O painel roda no mesmo serviço FastAPI da máquina. Em produção, abra `https:
 
 O painel consulta a frota a cada 10 minutos enquanto está visível. Use **Sincronizar** para consultar na hora. O botão **Tema escuro** alterna a aparência e salva a preferência neste navegador. O ponto fica cinza quando o servidor passa 90 segundos sem contato autenticado e volta a verde na consulta seguinte ao retorno da máquina. Uma máquina recém-cadastrada mostra “Aguardando o primeiro contato autenticado”. Se o navegador perder o servidor, o painel informa a hora da última consulta e desativa os comandos até recuperar a conexão.
 
+Enquanto a tela de disponibilidade mostra um reinício ou uma atualização na fila ou em andamento, ela consulta o servidor a cada cinco segundos. A placa recebe o pedido na próxima comunicação de presença e aguarda ficar ociosa antes de executar.
+
+Com a migração [006_cancelar_reinicio.sql](../migrations/006_cancelar_reinicio.sql) aplicada, use **Cancelar reinício** no histórico para retirar da fila um pedido que a placa ainda não reservou.
+
 O firmware atualizado envia presença também durante um atendimento. O firmware anterior só permite inferir presença pelas consultas de pagamento e pode aparecer sem comunicação durante um ciclo longo.
 
 | Ação | Efeito |

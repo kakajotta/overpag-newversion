@@ -139,6 +139,8 @@ Se a mesma aplicação atende mais de um ID de cliente do OverPag, a URL do pain
 5. Entre na rede temporária com a senha de `OVERPAG_PORTAL_PASSWORD`. No portal, selecione o Wi‑Fi do posto e digite a senha desse Wi‑Fi. Se a página não abrir automaticamente, use o endereço mostrado na serial.
 6. No Monitor Serial a 115200 baud, confira a versão impressa no boot e o polling com `HTTP=200`.
 
+Na primeira conexão Wi-Fi após ligar a máquina, o LCD mostra a intensidade estimada em porcentagem por três segundos, quando o equipamento estiver ocioso. O firmware classifica o sinal como ideal a partir de −67 dBm, regular de −75 a −68 dBm e fraco abaixo disso. O Monitor Serial também mostra a leitura em dBm. Para confirmar que a conexão chega à API, confira o retorno do polling.
+
 Faça o primeiro teste com o equipamento em condição segura de acionamento. Pode existir um comando pago aguardando a máquina voltar à rede. Para os detalhes de configuração e teste local por HTTPS, consulte o [simulador](../README.md#simulador-https-para-um-esp32).
 
 ## 6. Testar e entregar ao posto

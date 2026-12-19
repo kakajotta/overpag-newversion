@@ -23,6 +23,15 @@ class PainelTest(unittest.IsolatedAsyncioTestCase):
         self.base = "/api/painel/caixa_a"
         self.id = str(uuid4())
 
+    async def test_cancelar_reinicio_requer_operador_e_trata_conflito(self):
+        url = self.base + "/reinicios/" + self.id + "/cancelamento"
+        self.assertEqual((await self.client.put(url)).status_code, 401)
+        self.banco.rpc.assert_not_awaited()
+        self.banco.rpc.side_effect = [True, False]
+        self.assertEqual((await self.client.put(url, headers=self.auth)).status_code, 204)
+        self.banco.rpc.assert_awaited_with("cancelar_reinicio", p_maquina="caixa_a", p_id=self.id)
+        self.assertEqual((await self.client.put(url, headers=self.auth)).status_code, 409)
+
     async def test_acesso_e_rotulos(self):
         for rota in ["/painel", "/painel/assets/painel.css", "/painel/assets/painel.js"]:
             self.assertEqual((await self.client.get(rota)).status_code, 200)

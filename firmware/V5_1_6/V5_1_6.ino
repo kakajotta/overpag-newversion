@@ -71,6 +71,7 @@ Preferences preferencias;
 unsigned int contadorTotal = 0;
 unsigned long tempoUltimaTrocaTela = 0;
 int estadoTela = 0; // 0 = Valor, 1 = Contador, 2 = Versão
+bool mostrouSinalWifi = false;
 
 LiquidCrystal_I2C lcd(0x27, 16, 2);
 
@@ -412,9 +413,20 @@ void cicloMaquina() {
   }
 
   atualizarAvisoFim();
-  if (avisoFimAtivo) {
-    delay(10);
-    return;
+  if (avisoFimAtivo) return;
+
+  if (!mostrouSinalWifi && saldoPendente == 0 && WiFi.status() == WL_CONNECTED) {
+    const int32_t rssi = WiFi.RSSI();
+    if (rssi < 0) {
+      // Escala aproximada: -100 dBm = 0%, -50 dBm = 100%.
+      const int percentual = 2 * (constrain(rssi, -100, -50) + 100);
+      const char* qualidade = rssi >= -67 ? "Sinal ideal" : (rssi >= -75 ? "Sinal regular" : "Sinal fraco");
+      escreverCentralizado("Wi-Fi: " + String(percentual) + "%", 0);
+      escreverCentralizado(qualidade, 1);
+      Serial.printf("Wi-Fi: %d%% (%ld dBm) - %s\n", percentual, static_cast<long>(rssi), qualidade);
+      mostrouSinalWifi = true;
+      tempoUltimaTrocaTela = millis();
+    }
   }
 
   if (saldoPendente > 0 && millis() - tempoUltimaTrocaTela > 1000) {
@@ -444,7 +456,6 @@ void cicloMaquina() {
       escreverCentralizado(String(bufTela), 1);
     }
   }
-  delay(10);
 }
 
 // A tarefa de rede chama esta função com o ciclo da máquina travado.
@@ -458,4 +469,5 @@ void loop() {
   if (RedeOverPag::travaCiclo) xSemaphoreTake(RedeOverPag::travaCiclo, portMAX_DELAY);
   cicloMaquina();
   if (RedeOverPag::travaCiclo) xSemaphoreGive(RedeOverPag::travaCiclo);
+  delay(10);
 }

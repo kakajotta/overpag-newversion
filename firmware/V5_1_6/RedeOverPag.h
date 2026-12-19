@@ -173,8 +173,9 @@ class Rede {
       if (!portalAtivo && WiFi.status() == WL_CONNECTED &&
           time(nullptr) >= 1700000000 && digitalConfigurado()) {
         if (static_cast<int32_t>(millis() - proximaPresenca) >= 0) {
-          comunicarPresenca();
-          proximaPresenca = millis() + 25000U + esp_random() % 1500;
+          uint32_t intervaloPresenca = 25000U;
+          comunicarPresenca(intervaloPresenca);
+          proximaPresenca = millis() + intervaloPresenca + esp_random() % 1500;
         }
         if (static_cast<int32_t>(millis() - proximaAcao) >= 0) {
           bool sucesso = atenderEntrega();
@@ -320,7 +321,7 @@ class Rede {
     return codigo;
   }
 
-  void comunicarPresenca() {
+  void comunicarPresenca(uint32_t& intervaloPresenca) {
     if (!iniciarHttp(String("/maquinas/") + OVERPAG_MAQUINA + "/presenca")) return;
     StaticJsonDocument<192> dados;
     dados["boot"] = boot;
@@ -340,6 +341,7 @@ class Rede {
     if (!ok) return;
     const char* id = acao["id"] | "";
     if (!uuidValido(id)) return;
+    intervaloPresenca = 3000U;
     String caminho = String("/maquinas/") + OVERPAG_MAQUINA + "/manutencao/" + id;
     dados.clear();
     dados["boot"] = boot;
@@ -353,10 +355,19 @@ class Rede {
     const char* hash = acao["sha256"] | "";
     if (atualizar ? strlen(hash) != 64 : strcmp(tipo, "reiniciar") != 0) return;
     if (!nvsAberta || !memoriaEntregaValida || entrega.comando.id[0] ||
-        xSemaphoreTake(travaCiclo, pdMS_TO_TICKS(150)) != pdTRUE) return;
+        xSemaphoreTake(travaCiclo, pdMS_TO_TICKS(150)) != pdTRUE) {
+      Serial.println("Manutencao: aguardando ciclo livre e estado local valido");
+      return;
+    }
 
     // O loop mantém a trava durante todo atendimento, inclusive quando pago com moedas.
-    if (!uxQueueMessagesWaiting(moedas) && enviarJson(caminho + "/reserva", "PUT", dados) == 204) {
+    if (!uxQueueMessagesWaiting(moedas)) {
+      const int reserva = enviarJson(caminho + "/reserva", "PUT", dados);
+      Serial.printf("Manutencao: reserva HTTP=%d\n", reserva);
+      if (reserva != 204) {
+        xSemaphoreGive(travaCiclo);
+        return;
+      }
       const esp_partition_t* particao = esp_ota_get_next_update_partition(nullptr);
       const char* erro = nullptr;
       if (atualizar) {
@@ -375,6 +386,7 @@ class Rede {
         dados["detalhe"] = erro;
         enviarJson(caminho + "/falha", "PUT", dados);
       } else {
+        Serial.println("Manutencao: reiniciando ESP32");
         ESP.restart();
       }
     }

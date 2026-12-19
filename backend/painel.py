@@ -103,6 +103,12 @@ async def acao(maquina: Maquina, tipo: Literal["liberar", "renovar", "reiniciar"
     return {"pedido": pedido}
 
 
+@admin.put("/{maquina}/reinicios/{pedido}/cancelamento", status_code=204)
+async def cancelar_reinicio(maquina: Maquina, pedido: UUID, request: Request):
+    if not await request.app.state.banco.rpc("cancelar_reinicio", p_maquina=maquina, p_id=str(pedido)):
+        raise HTTPException(409, "Só é possível cancelar um reinício que ainda está na fila.")
+
+
 class Boot(BaseModel):
     boot: UUID
 

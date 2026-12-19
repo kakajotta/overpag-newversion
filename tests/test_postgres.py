@@ -214,6 +214,28 @@ class EntregaPostgresTest(unittest.TestCase):
         self.assertEqual(self.consulta(f"select overpag_reservar('{caixa}','{novo}','{execucao}')"), "t")
         self.assertEqual(self.consulta(f"select overpag_finalizar('{caixa}','{novo}','{execucao}','concluido')"), "t")
 
+    def test_painel_cancelar_reinicio_desbloqueia_fila_sem_cancelar_reserva(self):
+        caixa, pedido, boot = self.nova_maquina(), uuid4(), uuid4()
+        self.consulta(f"""
+            select overpag_presenca('{caixa}', encode(sha256(convert_to('{caixa}','UTF8')),'hex'),
+                '{boot}', repeat('a',64))
+        """)
+        self.assertEqual(self.consulta(f"select overpag_painel_acao('{caixa}','{pedido}','reiniciar')"), "ok")
+        self.assertEqual(self.consulta(f"select overpag_painel_acao('{caixa}','{uuid4()}','liberar')"), "ocupada")
+        self.assertEqual(self.consulta(f"select overpag_cancelar_reinicio('{caixa}','{pedido}')"), "t")
+        self.assertEqual(self.consulta(f"select overpag_cancelar_reinicio('{caixa}','{pedido}')"), "t")
+        self.assertEqual(self.consulta(f"select overpag_assumir_manutencao('{caixa}','{pedido}','{boot}')"), "f")
+        self.assertEqual(self.consulta(f"select overpag_painel_acao('{caixa}','{uuid4()}','liberar')"), "ok")
+
+        outra, reservado = self.nova_maquina(), uuid4()
+        self.consulta(f"""
+            select overpag_presenca('{outra}', encode(sha256(convert_to('{outra}','UTF8')),'hex'),
+                '{boot}', repeat('a',64))
+        """)
+        self.assertEqual(self.consulta(f"select overpag_painel_acao('{outra}','{reservado}','reiniciar')"), "ok")
+        self.assertEqual(self.consulta(f"select overpag_assumir_manutencao('{outra}','{reservado}','{boot}')"), "t")
+        self.assertEqual(self.consulta(f"select overpag_cancelar_reinicio('{outra}','{reservado}')"), "f")
+
     def test_painel_ota_so_confirma_apos_boot_da_compilacao_e_descarta_imagem(self):
         caixa = self.nova_maquina()
         boot, pedido = uuid4(), uuid4()
