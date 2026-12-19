@@ -6,6 +6,8 @@ Pix e instala os tokens e a CA no sketch, guardando backup do arquivo anterior.
 A API inclui o processamento de rearme por padrão; um worker separado é opcional
 com `OVERPAG_RUN_REARME=0` no serviço web.
 
+O [painel de máquinas](docs/painel.md) fica em `/painel` e reúne comunicação, rótulos, liberação manual, renovação Pix, reinício e atualização de firmware.
+
 ## Estrutura do projeto
 
 ```text

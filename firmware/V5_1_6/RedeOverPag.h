@@ -10,10 +10,13 @@
 #include <time.h>
 
 #include "overpag_config.h"
+#include "ManutencaoOTA.h"
 
 static_assert(sizeof(OVERPAG_PORTAL_PASSWORD) >= 9 &&
               sizeof(OVERPAG_PORTAL_PASSWORD) <= 64,
               "Configure OVERPAG_PORTAL_PASSWORD com 8 a 63 bytes em overpag_config.h");
+
+bool salvarSaldoParaReiniciar();
 
 namespace RedeOverPag {
 
@@ -46,6 +49,7 @@ struct FilaPersistida {
   Moeda eventos[32];
 };
 
+static SemaphoreHandle_t travaCiclo;
 static QueueHandle_t comandos;
 static QueueHandle_t configuracoes;
 static QueueHandle_t resultados;
@@ -78,6 +82,10 @@ static void gerarUuid(char (&saida)[37]) {
 class Rede {
  public:
   void executar() {
+    static constexpr auto destino = assinaturaOTA();
+    Serial.println(destino.texto);
+    gerarUuid(boot);
+    HEXBuilder::bytes2hex(firmware, sizeof(firmware), esp_app_get_description()->app_elf_sha256, 32);
     nvsAberta = nvs.begin("overpag_v2", false);
     if (nvsAberta) {
       size_t tamanhoEntrega = nvs.getBytesLength("entrega");
@@ -113,6 +121,7 @@ class Rede {
     uint32_t inicio = millis();
     uint32_t proximaAcao = inicio + esp_random() % 3000;
     uint32_t proximaMoeda = inicio;
+    uint32_t proximaPresenca = inicio;
     uint32_t proximaTentativaWifi = inicio + 30000;
     uint32_t ultimoDiagnostico = inicio;
     uint32_t ultimoDiagnosticoRede = inicio - 15000U;
@@ -138,6 +147,10 @@ class Rede {
 
       if (!portalAtivo && WiFi.status() == WL_CONNECTED &&
           time(nullptr) >= 1700000000 && digitalConfigurado()) {
+        if (static_cast<int32_t>(millis() - proximaPresenca) >= 0) {
+          comunicarPresenca();
+          proximaPresenca = millis() + 25000U + esp_random() % 1500;
+        }
         if (static_cast<int32_t>(millis() - proximaAcao) >= 0) {
           bool sucesso = atenderEntrega();
           if (sucesso) {
@@ -170,6 +183,10 @@ class Rede {
   bool memoriaEntregaValida = true;
   bool aguardandoRele = false;
   uint8_t falhas = 0;
+  char boot[37]{};
+  char firmware[65]{};
+  String idFalha;
+  String motivoFalha;
 
   bool digitalConfigurado() const {
     return strncmp(OVERPAG_API, "https://", 8) == 0 && OVERPAG_MAQUINA[0] &&
@@ -276,6 +293,63 @@ class Rede {
     }
     http.end();
     return codigo;
+  }
+
+  void comunicarPresenca() {
+    if (!iniciarHttp(String("/maquinas/") + OVERPAG_MAQUINA + "/presenca")) return;
+    StaticJsonDocument<192> dados;
+    dados["boot"] = boot;
+    dados["firmware"] = firmware;
+    String corpo;
+    serializeJson(dados, corpo);
+    int codigo = http.POST(corpo);
+    StaticJsonDocument<384> acao;
+    bool ok = codigo == 200 && http.getSize() > 0 && http.getSize() <= 512 &&
+        !deserializeJson(acao, http.getString());
+    if (!ok) tls.stop();
+    http.end();
+    if (!ok) return;
+    const char* id = acao["id"] | "";
+    if (!uuidValido(id)) return;
+    String caminho = String("/maquinas/") + OVERPAG_MAQUINA + "/manutencao/" + id;
+    dados.clear();
+    dados["boot"] = boot;
+    if (idFalha == id) {
+      dados["detalhe"] = motivoFalha;
+      enviarJson(caminho + "/falha", "PUT", dados);
+      return;
+    }
+    const char* tipo = acao["tipo"] | "";
+    bool atualizar = strcmp(tipo, "atualizar") == 0;
+    const char* hash = acao["sha256"] | "";
+    if (atualizar ? strlen(hash) != 64 : strcmp(tipo, "reiniciar") != 0) return;
+    if (!nvsAberta || !memoriaEntregaValida || entrega.comando.id[0] ||
+        xSemaphoreTake(travaCiclo, pdMS_TO_TICKS(150)) != pdTRUE) return;
+
+    // O loop mantém a trava durante todo atendimento, inclusive quando pago com moedas.
+    if (!uxQueueMessagesWaiting(moedas) && enviarJson(caminho + "/reserva", "PUT", dados) == 204) {
+      const esp_partition_t* particao = esp_ota_get_next_update_partition(nullptr);
+      const char* erro = nullptr;
+      if (atualizar) {
+        erro = "Falha ao iniciar o download";
+        if (iniciarHttp(caminho + "/imagem")) {
+          erro = gravarOTA(http, hash, particao);
+          tls.stop();
+          http.end();
+        }
+      }
+      if (!erro && !salvarSaldoParaReiniciar()) erro = "Falha ao salvar o saldo local";
+      if (!erro && atualizar && esp_ota_set_boot_partition(particao) != ESP_OK) erro = "Falha ao ativar a nova partição";
+      if (erro) {
+        idFalha = id;
+        motivoFalha = erro;
+        dados["detalhe"] = erro;
+        enviarJson(caminho + "/falha", "PUT", dados);
+      } else {
+        ESP.restart();
+      }
+    }
+    xSemaphoreGive(travaCiclo);
   }
 
   void guardarMoeda() {
@@ -394,12 +468,13 @@ static void rodar(void*) {
 }
 
 static bool iniciar() {
+  travaCiclo = xSemaphoreCreateMutex();
   comandos = xQueueCreate(1, sizeof(Comando));
   configuracoes = xQueueCreate(1, sizeof(Configuracao));
   resultados = xQueueCreate(1, sizeof(bool));
   moedas = xQueueCreate(16, sizeof(Moeda));
   resetWifi = xQueueCreate(1, sizeof(uint8_t));
-  if (comandos && configuracoes && resultados && moedas && resetWifi &&
+  if (travaCiclo && comandos && configuracoes && resultados && moedas && resetWifi &&
       xTaskCreatePinnedToCore(rodar, "RedeOverPag", 12288, nullptr, 1, nullptr, 0) == pdPASS) {
     return true;
   }
@@ -407,6 +482,8 @@ static bool iniciar() {
   for (QueueHandle_t fila : {comandos, configuracoes, resultados, moedas, resetWifi}) {
     if (fila) vQueueDelete(fila);
   }
+  if (travaCiclo) vSemaphoreDelete(travaCiclo);
+  travaCiclo = nullptr;
   comandos = configuracoes = resultados = moedas = resetWifi = nullptr;
   return false;
 }

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Operação de máquinas · OverPag</title><link rel="stylesheet" href="/painel/assets/painel.css"><script defer src="/painel/assets/painel.js"></script></head>
+<body>
+<header><div class="wrap top"><a class="brand" href="/painel"><span class="mark" aria-hidden="true">↗</span> OverPag</a><span class="division">Operações</span><button id="sair" hidden>Sair</button></div></header>
+<main class="wrap">
+<section id="login"><form id="acesso" class="loginbox"><h1>Acessar painel</h1><label for="chave">Chave de operador</label><input type="password" id="chave" required autocomplete="current-password"><button class="primary">Entrar</button><p id="erroLogin" role="alert"></p></form></section>
+<section id="painel" hidden>
+<div class="heading"><div><h1>Monitor de máquinas</h1><p id="sync" role="status"></p></div><button id="refresh">↻ &nbsp; Sincronizar</button></div>
+<div id="aviso" role="status"></div>
+<nav class="filters" aria-label="Filtrar por comunicação"><button data-filtro="todas" aria-pressed="true">Todas <b id="total">0</b></button><button data-filtro="online"><i class="dot green"></i>Online <b id="online">0</b></button><button data-filtro="offline"><i class="dot red"></i>Sem comunicação <b id="offline">0</b></button></nav>
+<div class="columns"><section class="card list"><label for="busca">Buscar máquina</label><input id="busca" type="search" placeholder="Máquina, cliente ou rótulo"><div id="lista"></div></section>
+<section class="card" id="detalhe" aria-label="Detalhes da máquina"><p>Selecione uma máquina.</p></section></div>
+</section></main>
+<dialog id="modal"><form id="editor"><div class="dialoghead"><h2 id="titulo"></h2><button type="button" id="fechar" aria-label="Fechar">×</button></div><p id="orientacao"></p>
+<div id="campoRotulos" hidden><label for="rotulos">Rótulos separados por vírgula</label><input id="rotulos" placeholder="Manutenção, Wi-Fi desligado"><div id="sugestoes"></div></div>
+<div id="campoImagem" hidden><label for="arquivo">Firmware da máquina (.ino.bin)</label><input id="arquivo" type="file" accept=".bin"></div>
+<p id="erroModal" role="alert"></p><button class="primary" id="confirmar">Confirmar</button></form></dialog>
+</body></html>

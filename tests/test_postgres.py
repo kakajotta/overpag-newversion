@@ -155,6 +155,71 @@ class EntregaPostgresTest(unittest.TestCase):
             f"select overpag_registrar_moeda('caixa_c','{evento}',3)"
         ), "f")
 
+    def nova_maquina(self):
+        caixa = "painel_" + uuid4().hex
+        self.psql("-c", f"""
+            insert into postos(id_posto,id_cliente,preco_pix,tempo_segundos,tipo_servico)
+            values('{caixa}','cliente_painel',2,240,'calibrador');
+            insert into overpag_maquinas(id_maquina,token_sha256)
+            values('{caixa}',encode(sha256(convert_to('{caixa}','UTF8')),'hex'))
+        """)
+        return caixa
+
+    def test_painel_contato_rotulos_comando_e_expiracao(self):
+        caixa = self.nova_maquina()
+        pedido = uuid4()
+        sql = f"select overpag_painel_acao('{caixa}','{pedido}','liberar')"
+        self.assertEqual(self.consulta(sql), "offline")
+        self.assertEqual(self.consulta(f"select overpag_poll('{caixa}',repeat('0',64))"), "")
+        self.poll(caixa)
+        self.assertEqual(self.concorrente([sql, sql]), ["ok", "ok"])
+        self.assertEqual(self.poll(caixa)["command_id"], str(pedido))
+        self.consulta(f"update overpag_comandos set criado_em=now()-interval '2 minutes' where id='{pedido}'")
+        self.assertEqual(self.consulta(f"select overpag_reservar('{caixa}','{pedido}','{uuid4()}')"), "f")
+        self.assertEqual(self.poll(caixa)["status"], "pendente")
+        self.consulta(f"select overpag_painel_rotulos('{caixa}',array['Manutenção'])")
+        self.consulta(f"update overpag_maquinas set ultimo_contato=now()-interval '2 minutes' where id_maquina='{caixa}'")
+        lista = json.loads(self.consulta("select overpag_painel_lista()"))
+        m = next(item for item in lista if item["id_maquina"] == caixa)
+        self.assertFalse(m["online"])
+        self.assertEqual(m["rotulos"], ["Manutenção"])
+        self.assertEqual(m["historico"][0]["estado"], "expirado")
+        self.assertNotIn("token_sha256", m)
+        self.poll(caixa)
+        self.assertTrue(next(m["online"] for m in json.loads(self.consulta("select overpag_painel_lista()"))
+                             if m["id_maquina"] == caixa))
+        novo, execucao = uuid4(), uuid4()
+        self.assertEqual(self.consulta(f"select overpag_painel_acao('{caixa}','{novo}','liberar')"), "ok")
+        self.assertEqual(self.poll(caixa)["tempo_liberado"], 240)
+        self.assertEqual(self.consulta(f"select overpag_reservar('{caixa}','{novo}','{execucao}')"), "t")
+        self.assertEqual(self.consulta(f"select overpag_finalizar('{caixa}','{novo}','{execucao}','concluido')"), "t")
+
+    def test_painel_ota_so_confirma_apos_boot_da_compilacao_e_descarta_imagem(self):
+        caixa = self.nova_maquina()
+        boot, pedido = uuid4(), uuid4()
+        def presenca(b, firmware):
+            return json.loads(self.consulta(f"select overpag_presenca('{caixa}',"
+                f"encode(sha256(convert_to('{caixa}','UTF8')),'hex'),'{b}',repeat('{firmware}',64))"))
+        self.assertEqual(presenca(boot, "a"), {})
+        self.assertEqual(self.consulta(f"select overpag_painel_acao('{caixa}','{pedido}','atualizar',"
+                                      "repeat('c',64),repeat('b',64),'YWJj')"), "ok")
+        self.assertEqual(presenca(boot, "a")["tipo"], "atualizar")
+        self.assertEqual(self.consulta(f"select overpag_assumir_manutencao('{caixa}','{pedido}','{uuid4()}')"), "f")
+        self.assertEqual(self.consulta(f"select overpag_assumir_manutencao('{caixa}','{pedido}','{boot}')"), "t")
+        self.assertEqual(presenca(boot, "a")["id"], str(pedido))
+        self.assertEqual(presenca(uuid4(), "b"), {})
+        self.assertEqual(self.consulta(f"select estado,imagem is null from overpag_manutencao where id='{pedido}'"), "concluido|t")
+
+    def test_painel_renovacao_offline_sem_pagamento_ficticio(self):
+        pedido = uuid4()
+        caixa = self.nova_maquina()
+        sql = f"select overpag_painel_acao('{caixa}','{pedido}','renovar')"
+        self.assertEqual(self.concorrente([sql,sql]), ["ok","ok"])
+        self.assertEqual(self.consulta(f"select count(*) from overpag_rearmes where id='{pedido}' and id_pix is null"), "1")
+        lease = uuid4()
+        self.assertEqual(self.consulta(f"select id from overpag_pegar_rearme('{lease}')"), str(pedido))
+        self.consulta(f"select overpag_finalizar_rearme('{pedido}','{lease}',null)")
+
 
 if __name__ == "__main__":
     unittest.main()

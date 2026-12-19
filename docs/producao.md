@@ -38,6 +38,10 @@ Crie um projeto vazio, mantenha a Data API habilitada e execute os arquivos abai
 1. [000_schema_base.sql](../migrations/000_schema_base.sql) cria postos, pagamentos e vouchers.
 2. [001_entrega_de_servico.sql](../migrations/001_entrega_de_servico.sql) cria o protocolo de entrega, os índices e as funções transacionais.
 3. [002_credenciais_webhook.sql](../migrations/002_credenciais_webhook.sql) cria o registro de credenciais do webhook.
+4. [003_provisionamento.sql](../migrations/003_provisionamento.sql) concede ao backend as permissões de cadastro.
+5. [004_painel.sql](../migrations/004_painel.sql) adiciona presença, rótulos e operações remotas.
+
+A configuração da chave de operador e a primeira gravação por USB estão no [guia do painel](painel.md).
 
 Essa base cobre os campos usados por esta API. Para levar dados históricos ou integrar o painel existente, confira o schema e os relatórios do ambiente anterior antes de importar. Pendências de pagamentos e vouchers precisam ser reconciliadas antes de transferir um caixa.
 

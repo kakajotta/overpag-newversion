@@ -13,6 +13,8 @@ services:
         sync: false
       - key: SUPABASE_KEY
         sync: false
+      - key: OVERPAG_PAINEL_TOKEN
+        generateValue: true
       - key: OVERPAG_REQUIRE_TOKEN_WEBHOOK
         value: '1'
       - key: OVERPAG_RUN_REARME

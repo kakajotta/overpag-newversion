@@ -8,7 +8,7 @@
 #include "PulsoMoeda.h"
 #include "RedeOverPag.h"
 
-const char* VERSAO_SOFTWARE = "v2-wifi";
+const char* VERSAO_SOFTWARE = "v3-painel";
 
 // ============================================================================
 // CONFIGURAÇÕES DE PINOS
@@ -348,7 +348,7 @@ void setup() {
 // ============================================================================
 // LOOP PRINCIPAL
 // ============================================================================
-void loop() {
+void cicloMaquina() {
   RedeOverPag::Configuracao config;
   if (RedeOverPag::configuracoes && xQueueReceive(RedeOverPag::configuracoes, &config, 0) == pdTRUE) {
     precoPixAtual = config.preco;
@@ -445,4 +445,17 @@ void loop() {
     }
   }
   delay(10);
+}
+
+// A tarefa de rede chama esta função com o ciclo da máquina travado.
+bool salvarSaldoParaReiniciar() {
+  atualizarEntradaMoedas(800);
+  return preferencias.putInt("saldo_pend", saldoPendente) == sizeof(int32_t) &&
+      preferencias.putUInt("total", contadorTotal) == sizeof(uint32_t);
+}
+
+void loop() {
+  if (RedeOverPag::travaCiclo) xSemaphoreTake(RedeOverPag::travaCiclo, portMAX_DELAY);
+  cicloMaquina();
+  if (RedeOverPag::travaCiclo) xSemaphoreGive(RedeOverPag::travaCiclo);
 }
